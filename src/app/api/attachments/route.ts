@@ -13,9 +13,12 @@ import {
 } from "@/core/security/upload-validation";
 import { hasRolePermission, resolveActiveTenantId } from "@/core/security/guard";
 import { checkRateLimit } from "@/core/security/rate-limiter";
+import { readBytesWithLimit } from "@/core/security/request-body";
 import { appendAuditLog } from "@/core/audit/chain";
 import { sha3Hex } from "@/core/crypto";
 import { logger } from "@/lib/logger";
+
+const MAX_MULTIPART_BYTES = 9 * 1024 * 1024; // 8 MB file + multipart framing overhead
 
 const entityQuerySchema = z.object({
   entityType: z.string().regex(/^[a-z0-9_]{2,48}$/),
@@ -53,12 +56,25 @@ async function resolveRouteAuth(request: NextRequest) {
     }
     role = m.role;
   }
+  // External portal clients must never access internal tenant attachment listings or uploads
+  if (role === "portal_client") {
+    return { ok: false as const, response: NextResponse.json({ error: "Portal users cannot access internal attachments." }, { status: 403 }) };
+  }
   return { ok: true as const, user: session.user, tenantId, role };
 }
 
 export async function GET(request: NextRequest) {
   const authRes = await resolveRouteAuth(request);
   if (!authRes.ok) return authRes.response;
+
+  const rl = await checkRateLimit({
+    bucketKey: `attachments:list:${authRes.tenantId}:${authRes.user.id}`,
+    limit: 120,
+    windowMs: 60_000,
+  });
+  if (!rl.allowed) {
+    return NextResponse.json({ error: "Too many requests. Please wait a minute." }, { status: 429 });
+  }
 
   const parsed = entityQuerySchema.safeParse({
     entityType: request.nextUrl.searchParams.get("entityType"),
@@ -120,9 +136,21 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Too many uploads. Please wait a minute." }, { status: 429 });
   }
 
+  const contentType = request.headers.get("content-type") ?? "";
+  if (!contentType.toLowerCase().includes("multipart/form-data")) {
+    return NextResponse.json({ error: "Expected multipart form data." }, { status: 400 });
+  }
+
+  // Enforce hard streaming byte ceiling BEFORE parsing FormData into memory
+  const bounded = await readBytesWithLimit(request, MAX_MULTIPART_BYTES);
+  if (!bounded.ok) return bounded.response;
+
   let form: FormData;
   try {
-    form = await request.formData();
+    const parser = new Response(new Uint8Array(bounded.data), {
+      headers: { "content-type": contentType },
+    });
+    form = await parser.formData();
   } catch {
     return NextResponse.json({ error: "Expected multipart form data." }, { status: 400 });
   }
@@ -148,12 +176,11 @@ export async function POST(request: NextRequest) {
   const digest = sha3Hex(bytes);
   const id = nodeCrypto.randomUUID();
 
-  await storage.put(storageKey, bytes, mimeCheck.mime);
-
   let quotaExceeded = false;
+  let stored = false;
   try {
     await db.transaction(async (tx) => {
-      // Lock tenant row to serialize storage quota enforcement
+      // Lock tenant row and verify storage quota BEFORE writing bytes to disk/S3
       await tx.select({ id: tenants.id }).from(tenants).where(eq(tenants.id, authRes.tenantId)).limit(1).for("update");
       const [quota] = await tx
         .select({ maxStorageMb: tenantQuotas.maxStorageMb })
@@ -169,6 +196,9 @@ export async function POST(request: NextRequest) {
         quotaExceeded = true;
         throw new Error("QUOTA_EXCEEDED");
       }
+
+      await storage.put(storageKey, bytes, mimeCheck.mime);
+      stored = true;
 
       await tx.insert(coreAttachments).values({
         id,
@@ -203,9 +233,11 @@ export async function POST(request: NextRequest) {
       );
     });
   } catch (err) {
-    await storage.delete(storageKey).catch((delErr) => {
-      logger.error({ err: delErr, tenantId: authRes.tenantId, storageKey }, "Failed to clean up aborted attachment upload");
-    });
+    if (stored) {
+      await storage.delete(storageKey).catch((delErr) => {
+        logger.error({ err: delErr, tenantId: authRes.tenantId, storageKey }, "Failed to clean up aborted attachment upload");
+      });
+    }
     if (quotaExceeded) {
       return NextResponse.json(
         { error: "Storage limit reached for this workspace. Contact your administrator." },

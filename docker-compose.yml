@@ -18,8 +18,10 @@ services:
       - "127.0.0.1:3306:3306"
     volumes:
       - mysql_data:/var/lib/mysql
+    networks:
+      - backend
     healthcheck:
-      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "root", "-p${MYSQL_ROOT_PASSWORD:-obaf_root_dev}"]
+      test: ["CMD-SHELL", "MYSQL_PWD=\"$MYSQL_ROOT_PASSWORD\" mysqladmin ping -h localhost -u root --silent"]
       interval: 5s
       timeout: 5s
       retries: 20
@@ -42,6 +44,8 @@ services:
       - "127.0.0.1:3307:3306"
     volumes:
       - mariadb_data:/var/lib/mysql
+    networks:
+      - backend
     healthcheck:
       test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
       interval: 5s
@@ -56,6 +60,16 @@ services:
     container_name: obaf-app
     profiles: ["prod"]
     restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 256
+    mem_limit: 1g
+    cpus: "2.0"
     depends_on:
       mysql:
         condition: service_healthy
@@ -64,29 +78,35 @@ services:
       NEXT_OUTPUT_MODE: standalone
       DEPLOYMENT_MODE: ${DEPLOYMENT_MODE:-multi_tenant}
       LOCKED_TENANT_ID: ${LOCKED_TENANT_ID:-}
-      APP_URL: ${APP_URL:-https://app.example.com}
-      BETTER_AUTH_URL: ${BETTER_AUTH_URL:-https://app.example.com}
+      APP_URL: ${APP_URL:?APP_URL is required}
+      BETTER_AUTH_URL: ${BETTER_AUTH_URL:?BETTER_AUTH_URL is required}
       BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:?BETTER_AUTH_SECRET is required}
       OBAF_MASTER_KEY_HEX: ${OBAF_MASTER_KEY_HEX:?OBAF_MASTER_KEY_HEX is required}
       CRON_SECRET: ${CRON_SECRET:?CRON_SECRET is required}
       MYSQL_HOST: mysql
       MYSQL_PORT: "3306"
       MYSQL_USER: ${MYSQL_USER:-obaf}
-      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-obaf_dev_password}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?MYSQL_PASSWORD is required}
       MYSQL_DATABASE: ${MYSQL_DATABASE:-obaf_db}
-      MYSQL_ALLOW_PUBLIC_KEY_RETRIEVAL: "true"
+      # Enable DB_SSL=true with managed/TLS MySQL; only set MYSQL_ALLOW_PUBLIC_KEY_RETRIEVAL=true on private non-TLS Docker links
+      DB_SSL: ${DB_SSL:-false}
+      MYSQL_ALLOW_PUBLIC_KEY_RETRIEVAL: ${MYSQL_ALLOW_PUBLIC_KEY_RETRIEVAL:-false}
       DB_POOL_MAX: ${DB_POOL_MAX:-15}
       AUTO_MIGRATE: ${AUTO_MIGRATE:-true}
       AUTO_BOOTSTRAP: ${AUTO_BOOTSTRAP:-true}
       SEED_ADMIN_EMAIL: ${SEED_ADMIN_EMAIL:-}
       SEED_ADMIN_PASSWORD: ${SEED_ADMIN_PASSWORD:-}
       TRUST_PROXY_HEADERS: "true"
+      TRUSTED_PROXY_COUNT: ${TRUSTED_PROXY_COUNT:-1}
       CRYPTO_PROVIDER: ${CRYPTO_PROVIDER:-auto}
       CRYPTO_REQUIRE_NATIVE: ${CRYPTO_REQUIRE_NATIVE:-false}
       STORAGE_DRIVER: ${STORAGE_DRIVER:-local}
       UPLOAD_DIR: /app/storage/uploads
     volumes:
       - uploads_data:/app/storage/uploads
+    networks:
+      - frontend
+      - backend
     ports:
       - "127.0.0.1:3000:3000"
     healthcheck:
@@ -101,6 +121,17 @@ services:
     container_name: obaf-caddy
     profiles: ["prod"]
     restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 128
+    mem_limit: 256m
     depends_on:
       app:
         condition: service_healthy
@@ -109,12 +140,24 @@ services:
       - "443:443"
       - "443:443/udp"
     environment:
-      OBAF_DOMAIN: ${OBAF_DOMAIN:-app.example.com}
-      OBAF_ACME_EMAIL: ${OBAF_ACME_EMAIL:-ops@example.com}
+      OBAF_DOMAIN: ${OBAF_DOMAIN:?OBAF_DOMAIN is required}
+      OBAF_ACME_EMAIL: ${OBAF_ACME_EMAIL:?OBAF_ACME_EMAIL is required}
     volumes:
       - ./docker/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
       - caddy_config:/config
+    networks:
+      - frontend
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:2019/config/"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+networks:
+  frontend:
+  backend:
+    internal: true
 
 volumes:
   mysql_data:

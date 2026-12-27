@@ -6,7 +6,7 @@ RUN corepack enable && corepack prepare pnpm@12.16.1 --activate
 WORKDIR /app
 
 FROM base AS deps
-COPY package.json pnpm-workspace.yaml pnpm-lock.yaml* ./
+COPY package.json pnpm-workspace.yaml pnpm-lock.yaml ./
 RUN pnpm install --frozen-lockfile
 
 FROM base AS builder
@@ -38,13 +38,14 @@ ENV HOSTNAME=0.0.0.0
 RUN groupadd --system --gid 1001 nodejs \
  && useradd --system --uid 1001 --gid nodejs obaf \
  && mkdir -p /app/storage/uploads /app/assets/fonts /app/drizzle/migrations \
- && chown -R obaf:nodejs /app
+ && chown -R obaf:nodejs /app/storage/uploads
 
-COPY --from=builder --chown=obaf:nodejs /app/public ./public
-COPY --from=builder --chown=obaf:nodejs /app/assets/fonts ./assets/fonts
-COPY --from=builder --chown=obaf:nodejs /app/drizzle/migrations ./drizzle/migrations
-COPY --from=builder --chown=obaf:nodejs /app/.next/standalone ./
-COPY --from=builder --chown=obaf:nodejs /app/.next/static ./.next/static
+# Application code & static assets stay root-owned (read-only to the non-root runtime user).
+COPY --from=builder /app/public ./public
+COPY --from=builder /app/assets/fonts ./assets/fonts
+COPY --from=builder /app/drizzle/migrations ./drizzle/migrations
+COPY --from=builder /app/.next/standalone ./
+COPY --from=builder /app/.next/static ./.next/static
 RUN rm -f /app/public/sw.js.map
 
 USER obaf

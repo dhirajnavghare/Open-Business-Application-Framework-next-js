@@ -10,9 +10,11 @@ import {
   modBillingInvoices,
   modBillingMandiSettlements,
   modLogisticsLrs,
+  tenantModules,
   tenantProfiles,
 } from "@/db/schema";
 import { requireModule } from "@/core/security/guard";
+import { parsePortalConfig } from "@/modules/client_portal/config";
 import { PrintTriggerButton } from "@/components/print-trigger-button";
 import { formatINR, subMoney } from "@/lib/decimal";
 import { formatDateShort } from "@/lib/utils";
@@ -39,7 +41,15 @@ export default async function PrintDocumentPage({
 
   if (type === "invoice") {
     const { ctx } = await requireModule("billing", { allowPortal: true });
-    if (ctx.portalScope && !ctx.portalScope.canViewBilling) redirect("/portal");
+    if (ctx.portalScope) {
+      const [portalMod] = await db
+        .select({ configJson: tenantModules.configJson })
+        .from(tenantModules)
+        .where(and(eq(tenantModules.tenantId, ctx.tenantId), eq(tenantModules.moduleKey, "client_portal")))
+        .limit(1);
+      const portalCfg = parsePortalConfig(portalMod?.configJson);
+      if (!ctx.portalScope.canViewBilling || !portalCfg.allowInvoicePdfDownload) redirect("/portal");
+    }
 
     const [profile] = await db
       .select()
@@ -213,7 +223,15 @@ export default async function PrintDocumentPage({
 
   if (type === "lr") {
     const { ctx } = await requireModule("logistics_lr", { allowPortal: true });
-    if (ctx.portalScope && !ctx.portalScope.canViewLogistics) redirect("/portal");
+    if (ctx.portalScope) {
+      const [portalMod] = await db
+        .select({ configJson: tenantModules.configJson })
+        .from(tenantModules)
+        .where(and(eq(tenantModules.tenantId, ctx.tenantId), eq(tenantModules.moduleKey, "client_portal")))
+        .limit(1);
+      const portalCfg = parsePortalConfig(portalMod?.configJson);
+      if (!ctx.portalScope.canViewLogistics || !portalCfg.allowPodTrackingView) redirect("/portal");
+    }
 
     const [profile] = await db
       .select()

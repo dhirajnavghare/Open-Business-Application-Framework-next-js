@@ -19,6 +19,7 @@ function createPool(): mysql.Pool {
 
   const common = {
     connectionLimit,
+    connectTimeout: 10_000,
     waitForConnections: true,
     queueLimit: 50,
     timezone: "Z",

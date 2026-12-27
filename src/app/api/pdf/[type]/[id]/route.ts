@@ -120,6 +120,18 @@ export async function GET(
             ? (inv.printTemplate as PdfTemplateType)
             : "a4_gst_invoice";
 
+      if (effectiveTemplate === "thermal_80mm") {
+        const [billingMod] = await db
+          .select({ configJson: tenantModules.configJson })
+          .from(tenantModules)
+          .where(and(eq(tenantModules.tenantId, ctx.tenantId), eq(tenantModules.moduleKey, "billing")))
+          .limit(1);
+        const billingCfg = billingMod?.configJson as { enableThermal80mm?: boolean } | null;
+        if (billingCfg?.enableThermal80mm === false) {
+          return NextResponse.json({ error: "Thermal 80mm template is disabled for this workspace" }, { status: 403 });
+        }
+      }
+
       const pdf = await renderInvoicePdfBuffer({
         docId,
         verifyUrl: inv.docSignatureId ? `${env.APP_URL}/verify/${inv.docSignatureId}` : `${env.APP_URL}/billing`,
@@ -195,8 +207,16 @@ export async function GET(
         rateLimitMax: 40,
       });
 
-      if (ctx.portalScope && !ctx.portalScope.canViewLogistics) {
-        return NextResponse.json({ error: "LR access disabled for portal account" }, { status: 403 });
+      if (ctx.portalScope) {
+        const [portalMod] = await db
+          .select({ configJson: tenantModules.configJson })
+          .from(tenantModules)
+          .where(and(eq(tenantModules.tenantId, ctx.tenantId), eq(tenantModules.moduleKey, "client_portal")))
+          .limit(1);
+        const portalCfg = parsePortalConfig(portalMod?.configJson);
+        if (!ctx.portalScope.canViewLogistics || !portalCfg.allowPodTrackingView) {
+          return NextResponse.json({ error: "LR access disabled for portal account" }, { status: 403 });
+        }
       }
 
       const [lr] = await db

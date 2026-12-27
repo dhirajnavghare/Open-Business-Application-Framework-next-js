@@ -3,9 +3,9 @@
 import React, { Suspense, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
-import { ArrowLeft, ArrowRight, Eye, EyeOff, Lock, ShieldCheck } from "lucide-react";
+import { ArrowLeft, ArrowRight, Eye, EyeOff, KeyRound, Lock, ShieldCheck } from "lucide-react";
 import { toast } from "sonner";
-import { signIn } from "@/lib/auth-client";
+import { authClient, signIn } from "@/lib/auth-client";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { safeRedirectPath } from "@/lib/utils";
@@ -18,8 +18,18 @@ function LoginForm() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
+  const [twoFactorStep, setTwoFactorStep] = useState(false);
+  const [useBackupCode, setUseBackupCode] = useState(false);
+  const [twoFactorCode, setTwoFactorCode] = useState("");
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+
+  const completeLogin = () => {
+    toast.success("Welcome back! Opening your workspace...");
+    const target = safeRedirectPath(nextPath, "/dashboard");
+    router.push(target);
+    router.refresh();
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -34,13 +44,44 @@ function LoginForm() {
             : "Email or password did not match. Please check and try again, or ask your admin to reset your password.";
         setErrorMessage(friendly);
         toast.error("Could not sign in");
-        setLoading(false);
         return;
       }
-      toast.success("Welcome back! Opening your workspace...");
-      const target = safeRedirectPath(nextPath, "/dashboard");
-      router.push(target);
-      router.refresh();
+      if ((res.data as { twoFactorRedirect?: boolean } | null)?.twoFactorRedirect) {
+        setTwoFactorStep(true);
+        setTwoFactorCode("");
+        setUseBackupCode(false);
+        return;
+      }
+      completeLogin();
+    } catch {
+      setErrorMessage(
+        "Could not reach the server. Please check your internet connection and try again.",
+      );
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleTwoFactorSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMessage(null);
+    setLoading(true);
+    try {
+      const cleanCode = twoFactorCode.trim();
+      const res = useBackupCode
+        ? await authClient.twoFactor.verifyBackupCode({ code: cleanCode })
+        : await authClient.twoFactor.verifyTotp({ code: cleanCode });
+      if (res.error) {
+        const friendly =
+          res.error.status === 429
+            ? "Too many verification attempts. Please wait and try again."
+            : useBackupCode
+              ? "Backup code did not match or was already used."
+              : "Verification code did not match. Check your authenticator app and try again.";
+        setErrorMessage(friendly);
+        return;
+      }
+      completeLogin();
     } catch {
       setErrorMessage(
         "Could not reach the server. Please check your internet connection and try again.",
@@ -58,12 +99,78 @@ function LoginForm() {
             OB
           </div>
           <div>
-            <CardTitle className="text-xl">Sign in to OBAF</CardTitle>
-            <CardDescription>Open Business Application Framework</CardDescription>
+            <CardTitle className="text-xl">
+              {twoFactorStep ? "Two-factor verification" : "Sign in to OBAF"}
+            </CardTitle>
+            <CardDescription>
+              {twoFactorStep
+                ? useBackupCode
+                  ? "Enter one of your recovery backup codes"
+                  : "Enter the 6-digit code from your authenticator app"
+                : "Open Business Application Framework"}
+            </CardDescription>
           </div>
         </div>
       </CardHeader>
       <CardContent>
+        {twoFactorStep ? (
+          <form onSubmit={handleTwoFactorSubmit} className="space-y-4">
+            {errorMessage && (
+              <div
+                role="alert"
+                className="rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-sm text-red-800"
+              >
+                {errorMessage}
+              </div>
+            )}
+            <div className="space-y-1.5">
+              <Label htmlFor="twoFactorCode">
+                {useBackupCode ? "Backup Code" : "6-Digit Verification Code"}
+              </Label>
+              <Input
+                id="twoFactorCode"
+                name="twoFactorCode"
+                type="text"
+                required
+                autoFocus
+                autoComplete="one-time-code"
+                inputMode={useBackupCode ? "text" : "numeric"}
+                maxLength={useBackupCode ? 32 : 8}
+                placeholder={useBackupCode ? "xxxxx-xxxxx" : "123456"}
+                value={twoFactorCode}
+                onChange={(e) => setTwoFactorCode(e.target.value)}
+              />
+            </div>
+            <Button type="submit" size="lg" className="w-full" disabled={loading}>
+              <KeyRound className="h-4 w-4" aria-hidden="true" />
+              {loading ? "Verifying..." : "Verify & Continue"}
+            </Button>
+            <div className="flex items-center justify-between text-xs">
+              <button
+                type="button"
+                className="font-medium text-teal-800 hover:underline underline-offset-2"
+                onClick={() => {
+                  setUseBackupCode((v) => !v);
+                  setTwoFactorCode("");
+                  setErrorMessage(null);
+                }}
+              >
+                {useBackupCode ? "Use authenticator code instead" : "Use a backup code"}
+              </button>
+              <button
+                type="button"
+                className="text-slate-600 hover:text-slate-900 hover:underline underline-offset-2"
+                onClick={() => {
+                  setTwoFactorStep(false);
+                  setTwoFactorCode("");
+                  setErrorMessage(null);
+                }}
+              >
+                Back to sign in
+              </button>
+            </div>
+          </form>
+        ) : (
         <form onSubmit={handleSubmit} className="space-y-4" noValidate={false}>
           {errorMessage && (
             <div
@@ -119,6 +226,7 @@ function LoginForm() {
             {!loading && <ArrowRight className="h-4 w-4" aria-hidden="true" />}
           </Button>
         </form>
+        )}
 
         <div className="mt-5 rounded-xl border border-teal-200 bg-teal-50/70 p-3.5 text-sm text-teal-950">
           <div className="flex items-center gap-1.5 font-semibold">

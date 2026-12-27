@@ -212,6 +212,12 @@ export async function verifyAuditChain(
   let prevHash = GENESIS_HASH;
   let lastSeq = 0;
   let entriesChecked = 0;
+  const checkpoints = await conn
+    .select()
+    .from(coreAuditCheckpoints)
+    .where(eq(coreAuditCheckpoints.tenantId, tenantId))
+    .orderBy(asc(coreAuditCheckpoints.checkpointNo));
+  const checkpointSeqs = new Set(checkpoints.map((cp) => cp.toSeq));
   const hashBySeq = new Map<number, string>();
 
   // Paginated scan prevents unbounded RAM spikes on shared hosting
@@ -269,19 +275,15 @@ export async function verifyAuditChain(
           signingKeyId: ring.signKid,
         };
       }
-      hashBySeq.set(row.seqNo, row.entryHash);
+      if (checkpointSeqs.has(row.seqNo)) {
+        hashBySeq.set(row.seqNo, row.entryHash);
+      }
       prevHash = row.entryHash;
       lastSeq = row.seqNo;
     }
 
     if (batch.length < AUDIT_PAGE_SIZE) break;
   }
-
-  const checkpoints = await conn
-    .select()
-    .from(coreAuditCheckpoints)
-    .where(eq(coreAuditCheckpoints.tenantId, tenantId))
-    .orderBy(asc(coreAuditCheckpoints.checkpointNo));
 
   let expectedCpNo = 1;
   let expectedFromSeq = 1;

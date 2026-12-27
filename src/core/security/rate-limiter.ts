@@ -103,7 +103,7 @@ export async function checkRateLimit(params: {
       }
       lruSet(prevKey, { count: prevCount, expiresAt });
     } catch (err) {
-      logger.warn({ err, bucket: params.bucketKey }, "Rate limiter DB fallback to in-memory LRU");
+      logger.warn({ err, bucketHash: currKey }, "Rate limiter DB fallback to in-memory LRU");
     }
   }
 

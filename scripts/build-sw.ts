@@ -27,11 +27,12 @@ async function main() {
   }
   const precacheManifest = buildPrecacheManifest();
   fs.mkdirSync(outdir, { recursive: true });
+  const isDev = process.env.NODE_ENV === "development";
   await build({
     entryPoints: [entry],
     bundle: true,
-    minify: process.env.NODE_ENV === "production",
-    sourcemap: process.env.NODE_ENV !== "production",
+    minify: !isDev,
+    sourcemap: isDev,
     format: "iife",
     target: ["es2022"],
     outfile: path.join(outdir, "sw.js"),
@@ -40,6 +41,9 @@ async function main() {
       "self.__SW_MANIFEST": JSON.stringify(precacheManifest),
     },
   });
+  if (!isDev) {
+    fs.rmSync(path.join(outdir, "sw.js.map"), { force: true });
+  }
   console.log(`[build:sw] Built public/sw.js with ${precacheManifest.length} precached entries`);
 }
 

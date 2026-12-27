@@ -29,11 +29,29 @@ async function assertSafeLocalKey(baseDir: string, key: string): Promise<string>
   }
   try {
     const realBase = await fs.realpath(resolvedBase);
-    const parentReal = await fs.realpath(path.dirname(resolved));
-    if (!parentReal.startsWith(realBase + path.sep) && parentReal !== realBase) {
-      throw new Error("Symlink escape blocked.");
+    // Walk upward to the nearest existing ancestor so symlink escapes are blocked even before leaf dirs exist
+    let probe = path.dirname(resolved);
+    while (true) {
+      try {
+        const ancestorReal = await fs.realpath(probe);
+        if (!ancestorReal.startsWith(realBase + path.sep) && ancestorReal !== realBase) {
+          throw new Error("Symlink escape blocked.");
+        }
+        break;
+      } catch (ancestorErr) {
+        if ((ancestorErr as NodeJS.ErrnoException).code !== "ENOENT") {
+          throw ancestorErr;
+        }
+        const parent = path.dirname(probe);
+        if (parent === probe || probe === resolvedBase) break;
+        probe = parent;
+      }
     }
     try {
+      const stat = await fs.lstat(resolved);
+      if (stat.isSymbolicLink()) {
+        throw new Error("Symlink escape blocked.");
+      }
       const targetReal = await fs.realpath(resolved);
       if (!targetReal.startsWith(realBase + path.sep)) {
         throw new Error("Symlink escape blocked.");

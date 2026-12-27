@@ -80,12 +80,18 @@ function isPrivateIpv6(ip: string): boolean {
   if (allZeroPrefix && w5 === 0) return isPrivateIpv4(wordsToIpv4(w6, w7));
   // IPv4-mapped ::ffff:a.b.c.d (including hex form ::ffff:7f00:1!)
   if (allZeroPrefix && w5 === 0xffff) return isPrivateIpv4(wordsToIpv4(w6, w7));
+  // IPv4-translated ::ffff:0:a.b.c.d (RFC 2765)
+  if (w0 === 0 && w1 === 0 && w2 === 0 && w3 === 0 && w4 === 0xffff && w5 === 0) {
+    return isPrivateIpv4(wordsToIpv4(w6, w7));
+  }
   // Discard prefix 100::/64
   if (w0 === 0x0100 && w1 === 0 && w2 === 0 && w3 === 0) return true;
-  // NAT64 64:ff9b::/96 -> inspect embedded IPv4
+  // NAT64 well-known 64:ff9b::/96 -> inspect embedded IPv4
   if (w0 === 0x0064 && w1 === 0xff9b && w2 === 0 && w3 === 0 && w4 === 0 && w5 === 0) {
     return isPrivateIpv4(wordsToIpv4(w6, w7));
   }
+  // Local-use NAT64 64:ff9b:1::/48 (RFC 8215)
+  if (w0 === 0x0064 && w1 === 0xff9b && w2 === 0x0001) return true;
   // Teredo 2001:0000::/32
   if (w0 === 0x2001 && w1 === 0x0000) return true;
   // Documentation 2001:db8::/32
@@ -96,6 +102,8 @@ function isPrivateIpv6(ip: string): boolean {
   if ((w0 & 0xfe00) === 0xfc00) return true;
   // Link-local fe80::/10
   if ((w0 & 0xffc0) === 0xfe80) return true;
+  // Deprecated site-local fec0::/10 (RFC 3879)
+  if ((w0 & 0xffc0) === 0xfec0) return true;
   // Multicast ff00::/8
   if ((w0 & 0xff00) === 0xff00) return true;
 

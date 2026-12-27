@@ -27,6 +27,21 @@ function postPinnedJson(params: {
     const isHttps = params.url.protocol === "https:";
     const mod = isHttps ? https : http;
     const cleanHostname = params.url.hostname.replace(/^\[|\]$/g, "");
+    let settled = false;
+    const hardTimer = setTimeout(() => {
+      if (!settled) {
+        req.destroy(new Error("Webhook request exceeded total wall-clock timeout"));
+      }
+    }, Math.max(params.timeoutMs + 3_000, 8_000));
+    hardTimer.unref?.();
+
+    const finish = (cb: () => void) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(hardTimer);
+      cb();
+    };
+
     const req = mod.request(
       {
         hostname: cleanHostname,
@@ -49,14 +64,15 @@ function postPinnedJson(params: {
         },
       },
       (res) => {
-        res.resume();
-        resolve({ statusCode: res.statusCode ?? 0 });
+        const statusCode = res.statusCode ?? 0;
+        res.destroy();
+        finish(() => resolve({ statusCode }));
       },
     );
     req.on("timeout", () => {
       req.destroy(new Error("Webhook request timed out"));
     });
-    req.on("error", reject);
+    req.on("error", (err) => finish(() => reject(err)));
     req.write(params.body);
     req.end();
   });
