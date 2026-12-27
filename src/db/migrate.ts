@@ -1,13 +1,15 @@
 import "dotenv/config";
-import path from "node:path";
-import { migrate } from "drizzle-orm/mysql2/migrator";
-import { db, pool } from "./index";
+import { pool } from "./index";
+import { runAutoMigrations } from "./auto-migrate";
 
 async function main() {
-  const migrationsFolder = path.resolve(process.cwd(), "drizzle/migrations");
-  console.log(`[db:migrate] Applying migrations from ${migrationsFolder}`);
-  await migrate(db, { migrationsFolder });
-  console.log("[db:migrate] Migrations applied successfully.");
+  console.log("[db:migrate] Applying pending Drizzle migrations...");
+  const res = await runAutoMigrations({ force: true });
+  console.log(
+    res.ran
+      ? "[db:migrate] Migrations applied successfully."
+      : `[db:migrate] Skipped: ${res.skippedReason}`,
+  );
 }
 
 main()
