@@ -3,7 +3,10 @@ import { eq } from "drizzle-orm";
 import { db } from "@/db";
 import { tenantModules, tenantProfiles, tenants } from "@/db/schema";
 import { MODULE_KEYS, MODULE_MANIFESTS, type ModuleKey } from "@/core/config/modules";
+import { requirePlatformAdmin } from "@/core/security/guard";
+import { listTenantGovernanceData } from "@/core/admin/governance-actions";
 import { TenantModuleMatrix } from "@/components/admin/tenant-module-matrix";
+import { TenantGovernancePanel } from "@/components/admin/tenant-governance-panel";
 import { Badge } from "@/components/ui/card";
 
 export default async function TenantDetailAdminPage({
@@ -11,6 +14,7 @@ export default async function TenantDetailAdminPage({
 }: {
   params: Promise<{ tenantId: string }>;
 }) {
+  await requirePlatformAdmin();
   const { tenantId } = await params;
 
   const [tenant] = await db.select().from(tenants).where(eq(tenants.id, tenantId)).limit(1);
@@ -26,6 +30,8 @@ export default async function TenantDetailAdminPage({
     .select()
     .from(tenantModules)
     .where(eq(tenantModules.tenantId, tenantId));
+
+  const gov = await listTenantGovernanceData(tenantId);
 
   const initialModules = MODULE_KEYS.map((key: ModuleKey) => {
     const found = modRows.find((r) => r.moduleKey === key);
@@ -63,6 +69,15 @@ export default async function TenantDetailAdminPage({
           defaultLandingPath: profile?.defaultLandingPath ?? "/dashboard",
           terminology: profile?.terminologyJson ?? {},
         }}
+      />
+
+      <TenantGovernancePanel
+        tenantId={tenant.id}
+        customFields={gov.customFields}
+        webhooks={gov.webhooks}
+        deliveries={gov.deliveries}
+        domains={gov.domains}
+        quotas={gov.quotas}
       />
     </div>
   );

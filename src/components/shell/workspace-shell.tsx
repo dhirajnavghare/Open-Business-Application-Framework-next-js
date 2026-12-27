@@ -1,6 +1,6 @@
 "use client";
 
-import React from "react";
+import React, { useEffect } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
@@ -17,11 +17,13 @@ import {
   Menu,
   X,
 } from "lucide-react";
+import { toast } from "sonner";
 import { MODULE_MANIFESTS, type ModuleKey } from "@/core/config/modules";
 import type { TenantBlueprint } from "@/core/config/tenant-blueprint";
 import { TerminologyProvider } from "@/components/providers/terminology-provider";
 import { signOut } from "@/lib/auth-client";
-import { cn } from "@/lib/utils";
+import { clearOfflineExpensesDb } from "@/lib/offline-queue";
+import { cn, getContrastForeground } from "@/lib/utils";
 import { Badge } from "@/components/ui/card";
 
 const ICON_MAP: Record<string, React.ComponentType<{ className?: string }>> = {
@@ -31,6 +33,17 @@ const ICON_MAP: Record<string, React.ComponentType<{ className?: string }>> = {
   Truck,
   MessageCircleMore,
   Globe,
+};
+
+const FRIENDLY_ROLES: Record<string, string> = {
+  platform_admin: "Platform Admin",
+  owner: "Owner",
+  admin: "Manager",
+  accountant: "Accountant",
+  dispatcher: "Dispatcher",
+  staff: "Staff",
+  member: "Team Member",
+  portal_client: "Client Portal",
 };
 
 export function WorkspaceShell({
@@ -51,6 +64,24 @@ export function WorkspaceShell({
   const pathname = usePathname();
   const router = useRouter();
   const [mobileOpen, setMobileOpen] = React.useState(false);
+  const [signingOut, setSigningOut] = React.useState(false);
+
+  const primaryBg = blueprint.profile.primaryColor || "#0f766e";
+  const primaryFg = getContrastForeground(primaryBg);
+
+  useEffect(() => {
+    if (!mobileOpen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMobileOpen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [mobileOpen]);
 
   const navItems = blueprint.enabledModules
     .filter((key: ModuleKey) => {
@@ -59,26 +90,33 @@ export function WorkspaceShell({
     })
     .map((key) => {
       const m = MODULE_MANIFESTS[key];
-      return {
-        key,
-        href: m.routePrefix,
-        label: m.shortName,
-        icon: m.icon,
-      };
+      return { key, href: m.routePrefix, label: m.shortName, icon: m.icon };
     });
 
   const handleSignOut = async () => {
-    await signOut();
-    router.push("/login");
-    router.refresh();
+    setSigningOut(true);
+    try {
+      await signOut();
+      if (typeof caches !== "undefined") {
+        const names = await caches.keys();
+        await Promise.all(names.map((n) => caches.delete(n)));
+      }
+      await clearOfflineExpensesDb().catch(() => {});
+      router.push("/login");
+      router.refresh();
+    } catch {
+      toast.error("Sign out failed. Please try again.");
+    } finally {
+      setSigningOut(false);
+    }
   };
 
   const sidebarContent = (
     <div className="flex h-full flex-col bg-slate-950 text-slate-100">
       <div className="flex h-16 items-center gap-3 border-b border-slate-800 px-4">
         <div
-          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-sm font-bold text-white shadow-sm"
-          style={{ backgroundColor: blueprint.profile.primaryColor || "#0f766e" }}
+          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-sm font-bold shadow-sm"
+          style={{ backgroundColor: primaryBg, color: primaryFg }}
         >
           {blueprint.name.slice(0, 2).toUpperCase()}
         </div>
@@ -92,27 +130,38 @@ export function WorkspaceShell({
             <span>{blueprint.profile.taxMode}</span>
           </div>
         </div>
+        {mobileOpen && (
+          <button
+            type="button"
+            onClick={() => setMobileOpen(false)}
+            aria-label="Close navigation menu"
+            className="rounded-md p-1 text-slate-400 hover:bg-white/10 hover:text-white lg:hidden"
+          >
+            <X className="h-5 w-5" />
+          </button>
+        )}
       </div>
 
-      <nav className="flex-1 space-y-1 overflow-y-auto px-3 py-4">
+      <nav className="flex-1 space-y-1 overflow-y-auto px-3 py-4" aria-label="Workspace navigation">
         {role !== "portal_client" && blueprint.enabledModules.length > 1 && (
           <Link
             href="/dashboard"
             onClick={() => setMobileOpen(false)}
+            aria-current={pathname === "/dashboard" ? "page" : undefined}
             className={cn(
-              "flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium transition-colors",
+              "flex min-h-11 items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400",
               pathname === "/dashboard"
                 ? "bg-white/15 text-white"
-                : "text-slate-300 hover:bg-white/5 hover:text-white",
+                : "text-slate-200 hover:bg-white/10 hover:text-white",
             )}
           >
-            <LayoutDashboard className="h-4 w-4 shrink-0" />
-            Overview
+            <LayoutDashboard className="h-4 w-4 shrink-0" aria-hidden="true" />
+            Home
           </Link>
         )}
 
-        <div className="px-3 pt-3 pb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-          Active Modules ({navItems.length})
+        <div className="px-3 pt-4 pb-1 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+          Your Menu ({navItems.length})
         </div>
 
         {navItems.map((item) => {
@@ -123,19 +172,14 @@ export function WorkspaceShell({
               key={item.key}
               href={item.href}
               onClick={() => setMobileOpen(false)}
+              aria-current={active ? "page" : undefined}
               className={cn(
-                "flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium transition-colors",
-                active
-                  ? "text-white shadow-sm"
-                  : "text-slate-300 hover:bg-white/5 hover:text-white",
+                "flex min-h-11 items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400",
+                active ? "shadow-sm" : "text-slate-200 hover:bg-white/10 hover:text-white",
               )}
-              style={
-                active
-                  ? { backgroundColor: blueprint.profile.primaryColor || "#0f766e" }
-                  : undefined
-              }
+              style={active ? { backgroundColor: primaryBg, color: primaryFg } : undefined}
             >
-              <Icon className="h-4 w-4 shrink-0" />
+              <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
               <span>{item.label}</span>
             </Link>
           );
@@ -143,22 +187,26 @@ export function WorkspaceShell({
 
         {isPlatformAdmin && (
           <>
-            <div className="px-3 pt-5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-              Platform
+            <div className="px-3 pt-5 pb-1 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+              Admin Tools
             </div>
             <Link
               href="/platform-admin"
-              className="flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium text-slate-300 hover:bg-white/5 hover:text-white"
+              onClick={() => setMobileOpen(false)}
+              aria-current={pathname === "/platform-admin" ? "page" : undefined}
+              className="flex min-h-11 items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium text-slate-200 hover:bg-white/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400"
             >
-              <Building2 className="h-4 w-4 shrink-0" />
-              Admin Console
+              <Building2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+              All Businesses
             </Link>
             <Link
               href="/platform-admin/security"
-              className="flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium text-slate-300 hover:bg-white/5 hover:text-white"
+              onClick={() => setMobileOpen(false)}
+              aria-current={pathname === "/platform-admin/security" ? "page" : undefined}
+              className="flex min-h-11 items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium text-slate-200 hover:bg-white/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400"
             >
-              <ShieldCheck className="h-4 w-4 shrink-0 text-teal-400" />
-              PQC Security
+              <ShieldCheck className="h-4 w-4 shrink-0 text-teal-400" aria-hidden="true" />
+              Security & Keys
             </Link>
           </>
         )}
@@ -166,24 +214,31 @@ export function WorkspaceShell({
 
       <div className="border-t border-slate-800 p-3">
         <div className="mb-2 flex items-center gap-2 rounded-lg bg-slate-900 px-3 py-2">
-          <ShieldCheck className="h-4 w-4 shrink-0 text-teal-400" />
-          <div className="min-w-0 text-[10px] text-slate-400">
-            <div className="font-medium text-teal-300">PQC Protected</div>
-            <div className="truncate">ML-KEM-768 • ML-DSA-65</div>
+          <ShieldCheck className="h-4 w-4 shrink-0 text-teal-400" aria-hidden="true" />
+          <div className="min-w-0 text-[11px] text-slate-300">
+            <div className="font-medium text-teal-300">Data Protected</div>
+            <div className="truncate text-slate-400">Encrypted workspace</div>
           </div>
         </div>
         <div className="flex items-center justify-between gap-2 px-1">
-          <div className="min-w-0">
-            <div className="truncate text-xs font-medium text-white">{userName}</div>
-            <div className="truncate text-[10px] text-slate-400">{userEmail}</div>
-          </div>
+          <Link
+            href="/account"
+            onClick={() => setMobileOpen(false)}
+            className="min-w-0 flex-1 rounded-md px-1 py-1 hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400"
+            title="Account & 2FA Settings"
+          >
+            <div className="truncate text-sm font-medium text-white">{userName}</div>
+            <div className="truncate text-xs text-slate-400">{userEmail}</div>
+          </Link>
           <button
             type="button"
+            disabled={signingOut}
             onClick={handleSignOut}
-            className="rounded-md p-1.5 text-slate-400 hover:bg-white/10 hover:text-white cursor-pointer"
+            className="flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-md text-slate-300 hover:bg-white/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400 disabled:opacity-50"
+            aria-label="Sign out"
             title="Sign out"
           >
-            <LogOut className="h-4 w-4" />
+            <LogOut className="h-4 w-4" aria-hidden="true" />
           </button>
         </div>
       </div>
@@ -192,65 +247,70 @@ export function WorkspaceShell({
 
   return (
     <TerminologyProvider terminology={blueprint.profile.terminology}>
+      <a href="#main-content" className="skip-link">
+        Skip to main content
+      </a>
       <div
         className="flex min-h-screen bg-slate-50"
         style={
           {
-            "--obaf-primary": blueprint.profile.primaryColor || "#0f766e",
+            "--obaf-primary": primaryBg,
+            "--obaf-primary-foreground": primaryFg,
             "--obaf-accent": blueprint.profile.accentColor || "#d97706",
           } as React.CSSProperties
         }
       >
-        {/* Desktop Sidebar */}
         <aside className="hidden w-64 shrink-0 lg:block">{sidebarContent}</aside>
 
-        {/* Mobile Drawer */}
         {mobileOpen && (
-          <div className="fixed inset-0 z-50 flex lg:hidden">
+          <div
+            className="fixed inset-0 z-50 flex lg:hidden"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Workspace menu"
+          >
             <div className="relative w-64 max-w-[85vw]">{sidebarContent}</div>
             <button
               type="button"
-              aria-label="Close navigation"
+              aria-label="Close navigation backdrop"
               onClick={() => setMobileOpen(false)}
               className="flex-1 bg-slate-950/60"
-            >
-              <X className="ml-4 mt-4 h-6 w-6 text-white" />
-            </button>
+            />
           </div>
         )}
 
-        {/* Main area */}
         <div className="flex min-w-0 flex-1 flex-col">
-          <header className="no-print sticky top-0 z-30 flex h-14 items-center justify-between border-b border-slate-200 bg-white/95 px-4 backdrop-blur-sm lg:px-6">
-            <div className="flex items-center gap-3">
+          <header className="no-print sticky top-0 z-30 flex h-14 items-center justify-between gap-2 border-b border-slate-200 bg-white/95 px-4 backdrop-blur-sm lg:px-6">
+            <div className="flex min-w-0 items-center gap-3">
               <button
                 type="button"
-                className="rounded-md p-1.5 text-slate-600 hover:bg-slate-100 lg:hidden"
+                className="shrink-0 rounded-md p-1.5 text-slate-600 hover:bg-slate-100 lg:hidden"
                 onClick={() => setMobileOpen(true)}
                 aria-label="Open menu"
+                aria-expanded={mobileOpen}
               >
                 <Menu className="h-5 w-5" />
               </button>
-              <div className="flex items-center gap-2">
-                <span className="text-sm font-semibold text-slate-900">
+              <div className="flex min-w-0 items-center gap-2">
+                <span className="truncate text-sm font-semibold text-slate-900">
                   {blueprint.profile.legalName}
                 </span>
                 {blueprint.profile.gstinMasked && (
-                  <Badge variant="secondary" className="hidden sm:inline-flex font-mono">
+                  <Badge variant="secondary" className="hidden font-mono sm:inline-flex">
                     GSTIN {blueprint.profile.gstinMasked}
                   </Badge>
                 )}
               </div>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex shrink-0 items-center gap-2">
               <Badge variant="pqc" className="hidden sm:inline-flex">
-                <ShieldCheck className="h-3 w-3" /> Quantum-Safe
+                <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" /> Protected
               </Badge>
-              <Badge variant="secondary">{role}</Badge>
+              <Badge variant="secondary">{FRIENDLY_ROLES[role] ?? role}</Badge>
             </div>
           </header>
 
-          <main className="mx-auto w-full max-w-7xl flex-1 p-4 lg:p-6">
+          <main id="main-content" className="mx-auto w-full max-w-7xl flex-1 p-4 lg:p-6">
             {children}
           </main>
         </div>

@@ -1,0 +1,301 @@
+"use client";
+
+import React, { useEffect, useState } from "react";
+import { AlertCircle, HelpCircle, Info, Search, X } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/fields";
+import { cn } from "@/lib/utils";
+
+/**
+ * Accessible empty state with clear next-step guidance.
+ */
+export function EmptyState({
+  icon: Icon,
+  title,
+  description,
+  actionLabel,
+  onAction,
+  className,
+}: {
+  icon: React.ComponentType<{ className?: string }>;
+  title: string;
+  description: string;
+  actionLabel?: string;
+  onAction?: () => void;
+  className?: string;
+}) {
+  return (
+    <div className={cn("flex flex-col items-center justify-center px-6 py-12 text-center", className)}>
+      <div className="flex h-12 w-12 items-center justify-center rounded-full bg-slate-100 text-slate-600">
+        <Icon className="h-6 w-6" aria-hidden="true" />
+      </div>
+      <h3 className="mt-3 text-base font-semibold text-slate-900">{title}</h3>
+      <p className="mt-1 max-w-md text-sm text-slate-600">{description}</p>
+      {actionLabel && onAction && (
+        <Button type="button" onClick={onAction} className="mt-4">
+          {actionLabel}
+        </Button>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Accessible in-page confirmation dialog (replaces native window.confirm).
+ * Supports Escape close, backdrop cancel, and clear consequence copy.
+ */
+export function ConfirmDialog({
+  open,
+  title,
+  description,
+  confirmLabel = "Confirm",
+  cancelLabel = "Cancel",
+  destructive = false,
+  busy = false,
+  onConfirm,
+  onCancel,
+}: {
+  open: boolean;
+  title: string;
+  description: string;
+  confirmLabel?: string;
+  cancelLabel?: string;
+  destructive?: boolean;
+  busy?: boolean;
+  onConfirm: () => void | Promise<void>;
+  onCancel: () => void;
+}) {
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !busy) onCancel();
+    };
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    window.addEventListener("keydown", onKey);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [open, busy, onCancel]);
+
+  if (!open) return null;
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-[1px]"
+      role="alertdialog"
+      aria-modal="true"
+      aria-labelledby="confirm-dialog-title"
+      aria-describedby="confirm-dialog-desc"
+      onClick={() => {
+        if (!busy) onCancel();
+      }}
+    >
+      <div
+        className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-start gap-3">
+          <div
+            className={cn(
+              "flex h-10 w-10 shrink-0 items-center justify-center rounded-full",
+              destructive ? "bg-red-100 text-red-700" : "bg-amber-100 text-amber-800",
+            )}
+          >
+            <AlertCircle className="h-5 w-5" aria-hidden="true" />
+          </div>
+          <div className="min-w-0 flex-1">
+            <h2 id="confirm-dialog-title" className="text-base font-semibold text-slate-900">
+              {title}
+            </h2>
+            <p id="confirm-dialog-desc" className="mt-1.5 text-sm leading-relaxed text-slate-600">
+              {description}
+            </p>
+          </div>
+        </div>
+        <div className="mt-6 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+          <Button type="button" variant="outline" disabled={busy} onClick={onCancel}>
+            {cancelLabel}
+          </Button>
+          <Button
+            type="button"
+            variant={destructive ? "destructive" : "default"}
+            disabled={busy}
+            onClick={() => void onConfirm()}
+          >
+            {busy ? "Please wait..." : confirmLabel}
+          </Button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Search input with clear button and screen-reader label.
+ */
+export function SearchInput({
+  value,
+  onChange,
+  placeholder = "Search...",
+  label = "Search",
+  className,
+}: {
+  value: string;
+  onChange: (next: string) => void;
+  placeholder?: string;
+  label?: string;
+  className?: string;
+}) {
+  return (
+    <div className={cn("relative flex-1 min-w-[200px]", className)}>
+      <Search
+        className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500"
+        aria-hidden="true"
+      />
+      <Input
+        type="search"
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        placeholder={placeholder}
+        aria-label={label}
+        className="pl-9 pr-9"
+      />
+      {value && (
+        <button
+          type="button"
+          onClick={() => onChange("")}
+          aria-label="Clear search"
+          className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-1 text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+        >
+          <X className="h-4 w-4" />
+        </button>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Calm contextual explanation strip answering "What does this do / what happens next?"
+ */
+export function InlineHint({
+  children,
+  tone = "info",
+  className,
+}: {
+  children: React.ReactNode;
+  tone?: "info" | "warning";
+  className?: string;
+}) {
+  return (
+    <div
+      className={cn(
+        "flex items-start gap-2.5 rounded-xl border px-3.5 py-2.5 text-sm leading-relaxed",
+        tone === "warning"
+          ? "border-amber-200 bg-amber-50 text-amber-900"
+          : "border-teal-200 bg-teal-50/70 text-teal-950",
+        className,
+      )}
+    >
+      <Info
+        className={cn(
+          "mt-0.5 h-4 w-4 shrink-0",
+          tone === "warning" ? "text-amber-700" : "text-teal-700",
+        )}
+        aria-hidden="true"
+      />
+      <div className="min-w-0 flex-1">{children}</div>
+    </div>
+  );
+}
+
+/**
+ * Accessible click/tap helper tooltip for unfamiliar terms (works on mobile & keyboard).
+ */
+export function HelpTip({ label, text }: { label: string; text: string }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <span className="relative inline-flex items-center">
+      <button
+        type="button"
+        onClick={() => setOpen((o) => !o)}
+        onBlur={() => setOpen(false)}
+        aria-label={`Explain ${label}`}
+        aria-expanded={open}
+        className="inline-flex h-5 w-5 items-center justify-center rounded-full text-slate-500 hover:bg-slate-200 hover:text-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--obaf-primary)]"
+      >
+        <HelpCircle className="h-3.5 w-3.5" />
+      </button>
+      {open && (
+        <span
+          role="tooltip"
+          className="absolute bottom-full left-1/2 z-40 mb-2 w-56 -translate-x-1/2 rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs font-normal leading-relaxed text-white shadow-lg"
+        >
+          {text}
+        </span>
+      )}
+    </span>
+  );
+}
+
+/**
+ * Mobile-scrollable accessible horizontal tab strip.
+ */
+export function TabBar<T extends string>({
+  tabs,
+  active,
+  onChange,
+  ariaLabel,
+}: {
+  tabs: Array<{
+    key: T;
+    label: string;
+    icon?: React.ComponentType<{ className?: string }>;
+    badge?: number | string;
+  }>;
+  active: T;
+  onChange: (key: T) => void;
+  ariaLabel: string;
+}) {
+  return (
+    <div
+      role="tablist"
+      aria-label={ariaLabel}
+      className="flex gap-1.5 overflow-x-auto pb-1 [scrollbar-width:thin]"
+    >
+      {tabs.map((tab) => {
+        const Icon = tab.icon;
+        const selected = tab.key === active;
+        return (
+          <button
+            key={tab.key}
+            type="button"
+            role="tab"
+            aria-selected={selected}
+            onClick={() => onChange(tab.key)}
+            className={cn(
+              "inline-flex min-h-10 shrink-0 items-center gap-1.5 rounded-lg border px-3.5 py-2 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--obaf-primary)] cursor-pointer",
+              selected
+                ? "border-[var(--obaf-primary)] bg-[var(--obaf-primary)] text-[var(--obaf-primary-foreground)] shadow-xs"
+                : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50 hover:text-slate-900",
+            )}
+          >
+            {Icon && <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />}
+            <span>{tab.label}</span>
+            {tab.badge !== undefined && tab.badge !== 0 && (
+              <span
+                className={cn(
+                  "rounded-full px-1.5 py-0.5 text-[11px] font-semibold leading-none",
+                  selected ? "bg-white/25 text-current" : "bg-slate-100 text-slate-700",
+                )}
+              >
+                {tab.badge}
+              </span>
+            )}
+          </button>
+        );
+      })}
+    </div>
+  );
+}

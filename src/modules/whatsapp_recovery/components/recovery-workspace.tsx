@@ -1,13 +1,14 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
-import { ExternalLink, MessageCircleMore, Send, CheckCircle2 } from "lucide-react";
+import { CheckCircle2, ExternalLink, MessageCircleMore, Send } from "lucide-react";
 import { markOutboxSentAction, queueWhatsAppReminderAction } from "@/modules/whatsapp_recovery/actions";
 import { Button } from "@/components/ui/button";
 import { Badge, Card, CardContent, CardDescription, CardHeader, CardTitle, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/card";
-import { Select } from "@/components/ui/fields";
+import { Label, Select } from "@/components/ui/fields";
+import { EmptyState, SearchInput } from "@/components/ui/ux";
 import { formatINR } from "@/lib/decimal";
 import { formatDateTime } from "@/lib/utils";
 
@@ -38,9 +39,27 @@ type RecoveryProps = {
   }>;
 };
 
+const BUCKET_LABEL: Record<string, string> = {
+  DUE_SOON: "Due Soon",
+  "0_7": "0–7 Days Late",
+  "8_15": "8–15 Days Late",
+  "16_30": "16–30 Days Late",
+  "30_PLUS": "30+ Days Late",
+};
+
+const OUTBOX_STATUS_META: Record<string, { label: string; variant: "success" | "danger" | "warning" }> = {
+  SENT: { label: "Sent", variant: "success" },
+  DELIVERED: { label: "Delivered", variant: "success" },
+  FAILED: { label: "Failed", variant: "danger" },
+  QUEUED: { label: "Ready to Send", variant: "warning" },
+};
+
 export function RecoveryWorkspace({ defaultLanguage, overdue, outbox }: RecoveryProps) {
   const router = useRouter();
   const [lang, setLang] = useState<"en" | "mr" | "hi">(defaultLanguage);
+  const [bucketFilter, setBucketFilter] = useState<string>("ALL");
+  const [search, setSearch] = useState("");
+  const [expandedId, setExpandedId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   const buckets = {
@@ -51,23 +70,44 @@ export function RecoveryWorkspace({ defaultLanguage, overdue, outbox }: Recovery
     "30_PLUS": overdue.filter((x) => x.agingBucket === "30_PLUS").reduce((a, b) => a + Number(b.amountDue), 0),
   };
 
+  const filteredOverdue = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return overdue.filter((item) => {
+      if (bucketFilter !== "ALL" && item.agingBucket !== bucketFilter) return false;
+      if (!q) return true;
+      return (
+        item.invoiceNumber.toLowerCase().includes(q) ||
+        item.partyName.toLowerCase().includes(q) ||
+        item.phone.includes(q)
+      );
+    });
+  }, [overdue, bucketFilter, search]);
+
   const handleSend = async (item: RecoveryProps["overdue"][number]) => {
+    if (!item.phone?.trim()) {
+      toast.error(`Please add a phone number for "${item.partyName}" first.`);
+      return;
+    }
     setBusy(true);
     try {
-      const res = await queueWhatsAppReminderAction({
-        partyId: item.partyId,
-        partyName: item.partyName,
-        phone: item.phone || "+919822000000",
-        refId: item.invoiceId,
-        refNumber: item.invoiceNumber,
-        amountDue: item.amountDue,
-        daysOverdue: item.daysOverdue,
-        language: lang,
-      });
-      toast.success(`Queued (${res.provider}: ${res.status})`);
+      const res = await queueWhatsAppReminderAction({ invoiceId: item.invoiceId, language: lang });
+      toast.success(res.status === "SENT" ? "Reminder sent!" : "Message prepared! Click wa.me below to send.");
       router.refresh();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to queue reminder");
+      toast.error(err instanceof Error ? err.message : "Could not prepare reminder.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleMarkSent = async (id: string) => {
+    setBusy(true);
+    try {
+      await markOutboxSentAction(id);
+      toast.success("Marked as sent.");
+      router.refresh();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not update status.");
     } finally {
       setBusy(false);
     }
@@ -77,14 +117,14 @@ export function RecoveryWorkspace({ defaultLanguage, overdue, outbox }: Recovery
     <div className="space-y-6">
       <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight text-slate-900">WhatsApp Recovery & Aging</h1>
-          <p className="text-sm text-slate-500">
-            Multilingual EN / मराठी / हिंदी reminders with UPI deep links, <code className="font-mono">wa.me</code> fallback & Meta Cloud API adapter.
+          <h1 className="text-2xl font-bold tracking-tight text-slate-900">Payment Reminders (WhatsApp)</h1>
+          <p className="mt-1 text-sm text-slate-600">
+            Send polite reminders in English, Marathi, or Hindi with a quick UPI payment link.
           </p>
         </div>
         <div className="flex items-center gap-2">
-          <span className="text-xs font-medium text-slate-600">Template Language:</span>
-          <Select value={lang} onChange={(e) => setLang(e.target.value as "en" | "mr" | "hi")} className="h-8 w-40">
+          <Label htmlFor="recovery-lang" className="whitespace-nowrap">Message Language:</Label>
+          <Select id="recovery-lang" value={lang} onChange={(e) => setLang(e.target.value as "en" | "mr" | "hi")} className="w-44">
             <option value="en">English</option>
             <option value="mr">मराठी (Marathi)</option>
             <option value="hi">हिंदी (Hindi)</option>
@@ -92,90 +132,145 @@ export function RecoveryWorkspace({ defaultLanguage, overdue, outbox }: Recovery
         </div>
       </div>
 
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5" aria-label="Filter pending bills by overdue age">
         {([
           ["DUE_SOON", "Due Soon"],
           ["0_7", "0–7 Days"],
           ["8_15", "8–15 Days"],
           ["16_30", "16–30 Days"],
           ["30_PLUS", "30+ Days"],
-        ] as const).map(([key, label]) => (
-          <Card key={key} className={key === "30_PLUS" && buckets[key] > 0 ? "border-red-300 bg-red-50/40" : ""}>
-            <CardHeader className="pb-2">
-              <CardDescription>{label}</CardDescription>
-              <CardTitle className="text-lg">{formatINR(buckets[key])}</CardTitle>
-            </CardHeader>
-          </Card>
-        ))}
+        ] as const).map(([key, label]) => {
+          const active = bucketFilter === key;
+          return (
+            <button
+              key={key}
+              type="button"
+              onClick={() => setBucketFilter((prev) => (prev === key ? "ALL" : key))}
+              aria-pressed={active}
+              className={`rounded-xl border p-4 text-left transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--obaf-primary)] ${
+                active
+                  ? "border-[var(--obaf-primary)] bg-teal-50 ring-1 ring-[var(--obaf-primary)]"
+                  : key === "30_PLUS" && buckets[key] > 0
+                    ? "border-red-300 bg-red-50/50 hover:border-red-400"
+                    : "border-slate-200 bg-white hover:border-slate-300"
+              }`}
+            >
+              <div className="text-xs font-medium text-slate-600">{label}</div>
+              <div className="mt-1 text-xl font-bold text-slate-900">{formatINR(buckets[key])}</div>
+              <div className="mt-1 text-[11px] font-medium text-teal-800">{active ? "Showing (tap to reset)" : "Tap to filter"}</div>
+            </button>
+          );
+        })}
       </div>
 
       <Card>
-        <CardHeader>
-          <CardTitle>Receivables Aging Queue</CardTitle>
-          <CardDescription>Trigger reminders manually or automatically via <code className="font-mono">/api/cron/daily-reminders</code>.</CardDescription>
+        <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <CardTitle>Pending Payments</CardTitle>
+            <CardDescription>Click a button on the right to prepare a polite WhatsApp message.</CardDescription>
+          </div>
+          <div className="flex items-center gap-2">
+            <SearchInput value={search} onChange={setSearch} placeholder="Search bill or party..." label="Search pending payments" className="sm:w-64" />
+            {bucketFilter !== "ALL" && (
+              <Button size="sm" variant="ghost" onClick={() => setBucketFilter("ALL")}>Show all</Button>
+            )}
+          </div>
         </CardHeader>
         <CardContent className="p-0">
-          <Table>
-            <TableHeader><TableRow><TableHead>Ref</TableHead><TableHead>Party</TableHead><TableHead>Phone</TableHead><TableHead>Bucket</TableHead><TableHead>Amount Due</TableHead><TableHead className="text-right">Action</TableHead></TableRow></TableHeader>
-            <TableBody>
-              {overdue.map((item) => (
-                <TableRow key={item.invoiceId}>
-                  <TableCell className="font-mono text-xs">{item.invoiceNumber}</TableCell>
-                  <TableCell className="font-medium">{item.partyName}</TableCell>
-                  <TableCell className="font-mono text-xs">{item.phone || "—"}</TableCell>
-                  <TableCell><Badge variant={item.agingBucket === "30_PLUS" ? "danger" : "warning"}>{item.agingBucket} ({item.daysOverdue}d)</Badge></TableCell>
-                  <TableCell className="font-semibold">{formatINR(item.amountDue)}</TableCell>
-                  <TableCell className="text-right">
-                    <Button size="sm" disabled={busy} onClick={() => handleSend(item)}>
-                      <Send className="h-3.5 w-3.5" /> Queue ({lang.toUpperCase()})
-                    </Button>
-                  </TableCell>
-                </TableRow>
-              ))}
-              {overdue.length === 0 && (
-                <TableRow><TableCell colSpan={6} className="py-8 text-center text-sm text-slate-500">Zero overdue invoices! All receivables settled.</TableCell></TableRow>
-              )}
-            </TableBody>
-          </Table>
+          {filteredOverdue.length === 0 ? (
+            <EmptyState
+              icon={CheckCircle2}
+              title={overdue.length === 0 ? "All caught up!" : "No bills in this filter"}
+              description={overdue.length === 0 ? "Every finalized bill has been paid in full." : "Tap Show all or clear your search to see other pending bills."}
+              actionLabel={bucketFilter !== "ALL" || search ? "Show All" : undefined}
+              onAction={() => {
+                setBucketFilter("ALL");
+                setSearch("");
+              }}
+            />
+          ) : (
+            <Table>
+              <TableHeader><TableRow><TableHead>Bill No.</TableHead><TableHead>Party</TableHead><TableHead>Phone</TableHead><TableHead>Due Status</TableHead><TableHead>Amount Due</TableHead><TableHead className="text-right">Action</TableHead></TableRow></TableHeader>
+              <TableBody>
+                {filteredOverdue.map((item) => (
+                  <TableRow key={item.invoiceId}>
+                    <TableCell className="font-mono text-xs">{item.invoiceNumber}</TableCell>
+                    <TableCell className="font-medium">{item.partyName}</TableCell>
+                    <TableCell className="font-mono text-xs">{item.phone || <span className="font-sans text-amber-800">Add phone first</span>}</TableCell>
+                    <TableCell>
+                      <Badge variant={item.agingBucket === "30_PLUS" ? "danger" : item.agingBucket === "DUE_SOON" ? "info" : "warning"}>
+                        {BUCKET_LABEL[item.agingBucket] ?? item.agingBucket} ({item.daysOverdue < 0 ? `due in ${Math.abs(item.daysOverdue)}d` : `${item.daysOverdue}d`})
+                      </Badge>
+                    </TableCell>
+                    <TableCell className="font-semibold">{formatINR(item.amountDue)}</TableCell>
+                    <TableCell className="text-right">
+                      <Button size="sm" disabled={busy || !item.phone?.trim()} onClick={() => handleSend(item)}>
+                        <Send className="h-3.5 w-3.5" aria-hidden="true" /> Prepare ({lang.toUpperCase()})
+                      </Button>
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          )}
         </CardContent>
       </Card>
 
       <Card>
         <CardHeader>
-          <CardTitle className="flex items-center gap-2"><MessageCircleMore className="h-4 w-4 text-teal-700" /> Outbox Drawer</CardTitle>
+          <CardTitle className="flex items-center gap-2">
+            <MessageCircleMore className="h-5 w-5 text-teal-700" aria-hidden="true" /> Message Outbox
+          </CardTitle>
+          <CardDescription>Click any message row to read the full text before opening WhatsApp.</CardDescription>
         </CardHeader>
         <CardContent className="p-0">
-          <Table>
-            <TableHeader><TableRow><TableHead>Ref</TableHead><TableHead>Lang</TableHead><TableHead>Provider</TableHead><TableHead>Status</TableHead><TableHead>Message Preview</TableHead><TableHead className="text-right">Actions</TableHead></TableRow></TableHeader>
-            <TableBody>
-              {outbox.map((o) => (
-                <TableRow key={o.id}>
-                  <TableCell>
-                    <div className="font-mono text-xs font-semibold">{o.refNumber}</div>
-                    <div className="text-[10px] text-slate-400">{formatDateTime(o.createdAt)}</div>
-                  </TableCell>
-                  <TableCell><Badge variant="secondary">{o.language.toUpperCase()}</Badge></TableCell>
-                  <TableCell className="font-mono text-[11px]">{o.provider}</TableCell>
-                  <TableCell><Badge variant={o.status === "SENT" || o.status === "DELIVERED" ? "success" : o.status === "FAILED" ? "danger" : "warning"}>{o.status}</Badge></TableCell>
-                  <TableCell className="max-w-xs truncate text-xs text-slate-600">{o.messageText}</TableCell>
-                  <TableCell className="text-right">
-                    <div className="inline-flex gap-1.5">
-                      {o.waMeLink && (
-                        <a href={o.waMeLink} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 rounded border border-emerald-300 bg-emerald-50 px-2 py-1 text-[11px] font-medium text-emerald-800">
-                          wa.me <ExternalLink className="h-3 w-3" />
-                        </a>
-                      )}
-                      {o.status === "QUEUED" && (
-                        <Button size="sm" variant="outline" onClick={async () => { await markOutboxSentAction(o.id); router.refresh(); }}>
-                          <CheckCircle2 className="h-3 w-3" /> Mark Sent
-                        </Button>
-                      )}
-                    </div>
-                  </TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
+          {outbox.length === 0 ? (
+            <EmptyState icon={MessageCircleMore} title="No messages yet" description="Prepared WhatsApp reminders will appear here so you can check and send them." />
+          ) : (
+            <Table>
+              <TableHeader><TableRow><TableHead>Bill</TableHead><TableHead>Lang</TableHead><TableHead>Status</TableHead><TableHead>Message Preview</TableHead><TableHead className="text-right">Actions</TableHead></TableRow></TableHeader>
+              <TableBody>
+                {outbox.map((o) => {
+                  const st = OUTBOX_STATUS_META[o.status] ?? { label: o.status, variant: "warning" as const };
+                  const expanded = expandedId === o.id;
+                  return (
+                    <TableRow key={o.id}>
+                      <TableCell>
+                        <div className="font-mono text-xs font-semibold">{o.refNumber}</div>
+                        <div className="text-xs text-slate-500">{formatDateTime(o.createdAt)}</div>
+                      </TableCell>
+                      <TableCell><Badge variant="secondary">{o.language.toUpperCase()}</Badge></TableCell>
+                      <TableCell><Badge variant={st.variant}>{st.label}</Badge></TableCell>
+                      <TableCell className="max-w-sm">
+                        <button
+                          type="button"
+                          onClick={() => setExpandedId(expanded ? null : o.id)}
+                          className="text-left text-xs leading-relaxed text-slate-700 hover:text-slate-950 cursor-pointer"
+                        >
+                          <div className={expanded ? "whitespace-pre-wrap" : "line-clamp-1"}>{o.messageText}</div>
+                          <span className="text-[11px] font-medium text-teal-700">{expanded ? "Hide full text" : "Read full message"}</span>
+                        </button>
+                      </TableCell>
+                      <TableCell className="text-right">
+                        <div className="inline-flex flex-wrap justify-end gap-1.5">
+                          {o.waMeLink && (
+                            <a href={o.waMeLink} target="_blank" rel="noreferrer" className="inline-flex min-h-9 sm:min-h-8 items-center gap-1 rounded-md border border-emerald-400 bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-900 hover:bg-emerald-100">
+                              Open WhatsApp <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                            </a>
+                          )}
+                          {o.status === "QUEUED" && (
+                            <Button size="sm" variant="outline" disabled={busy} onClick={() => handleMarkSent(o.id)}>
+                              <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" /> Mark Sent
+                            </Button>
+                          )}
+                        </div>
+                      </TableCell>
+                    </TableRow>
+                  );
+                })}
+              </TableBody>
+            </Table>
+          )}
         </CardContent>
       </Card>
     </div>

@@ -5,8 +5,8 @@ import { Button } from "@/components/ui/button";
 
 export function PrintTriggerButton() {
   return (
-    <Button size="sm" onClick={() => window.print()} className="no-print">
-      <Printer className="h-4 w-4" /> Print Now
+    <Button onClick={() => window.print()} className="no-print">
+      <Printer className="h-4 w-4" aria-hidden="true" /> Print Now
     </Button>
   );
 }

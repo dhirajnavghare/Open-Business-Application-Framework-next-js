@@ -1,7 +1,7 @@
 import nodeCrypto from "node:crypto";
 import { and, asc, desc, eq, gt } from "drizzle-orm";
 import { db, type DbOrTx } from "@/db";
-import { coreAuditCheckpoints, coreAuditLogs } from "@/db/schema";
+import { coreAuditCheckpoints, coreAuditLogs, tenants } from "@/db/schema";
 import { canonicalJson } from "@/lib/canonical-json";
 import {
   getPlatformMasterKeyring,
@@ -13,6 +13,7 @@ import {
 import type { HybridSignatureV1, SlhDsaAnchorV1 } from "@/core/crypto/types";
 
 export const GENESIS_HASH = "0".repeat(64);
+const AUDIT_PAGE_SIZE = 500;
 
 export function computeAuditEntryHash(params: {
   prevHash: string;
@@ -39,18 +40,24 @@ export async function appendAuditLog(
   tx?: DbOrTx,
 ): Promise<{ id: string; seqNo: number; entryHash: string }> {
   const runner = async (conn: DbOrTx) => {
+    // Lock parent tenant row to eliminate first-row gap-lock deadlocks on MariaDB & MySQL
+    await conn
+      .select({ id: tenants.id })
+      .from(tenants)
+      .where(eq(tenants.id, input.tenantId))
+      .limit(1)
+      .for("update");
+
     const lastRows = await conn
       .select({ seqNo: coreAuditLogs.seqNo, entryHash: coreAuditLogs.entryHash })
       .from(coreAuditLogs)
       .where(eq(coreAuditLogs.tenantId, input.tenantId))
       .orderBy(desc(coreAuditLogs.seqNo))
-      .limit(1)
-      .for("update");
+      .limit(1);
 
     const prevHash = lastRows[0]?.entryHash ?? GENESIS_HASH;
     const seqNo = (lastRows[0]?.seqNo ?? 0) + 1;
     const createdAt = new Date();
-    // Normalize milliseconds to match DATETIME(3) storage identically on MariaDB/MySQL
     const tsIso = new Date(Math.floor(createdAt.getTime())).toISOString();
 
     const payload = {
@@ -97,7 +104,7 @@ export async function appendAuditLog(
 
 export async function createAuditCheckpoint(
   tenantId: string,
-  conn: DbOrTx = db,
+  tx?: DbOrTx,
 ): Promise<{
   created: boolean;
   checkpointId?: string;
@@ -105,59 +112,85 @@ export async function createAuditCheckpoint(
   headHash?: string;
   entryCount?: number;
 }> {
-  const lastCheckpointRows = await conn
-    .select()
-    .from(coreAuditCheckpoints)
-    .where(eq(coreAuditCheckpoints.tenantId, tenantId))
-    .orderBy(desc(coreAuditCheckpoints.checkpointNo))
-    .limit(1);
+  const runner = async (conn: DbOrTx) => {
+    // Lock tenant row inside transaction so concurrent checkpoint requests serialize cleanly
+    await conn
+      .select({ id: tenants.id })
+      .from(tenants)
+      .where(eq(tenants.id, tenantId))
+      .limit(1)
+      .for("update");
 
-  const lastCp = lastCheckpointRows[0];
-  const fromSeq = lastCp ? lastCp.toSeq + 1 : 1;
+    const lastCheckpointRows = await conn
+      .select()
+      .from(coreAuditCheckpoints)
+      .where(eq(coreAuditCheckpoints.tenantId, tenantId))
+      .orderBy(desc(coreAuditCheckpoints.checkpointNo))
+      .limit(1);
 
-  const newEntries = await conn
-    .select({ seqNo: coreAuditLogs.seqNo, entryHash: coreAuditLogs.entryHash })
-    .from(coreAuditLogs)
-    .where(and(eq(coreAuditLogs.tenantId, tenantId), gt(coreAuditLogs.seqNo, lastCp?.toSeq ?? 0)))
-    .orderBy(asc(coreAuditLogs.seqNo));
+    const lastCp = lastCheckpointRows[0];
+    const startAfterSeq = lastCp?.toSeq ?? 0;
 
-  if (newEntries.length === 0) {
-    return { created: false };
-  }
+    let entryCount = 0;
+    let lastSeq = startAfterSeq;
+    let headHash = "";
 
-  const head = newEntries[newEntries.length - 1]!;
-  const checkpointNo = (lastCp?.checkpointNo ?? 0) + 1;
-  const checkpointBody = {
-    checkpointNo,
-    entryCount: newEntries.length,
-    fromSeq,
-    headHash: head.entryHash,
-    tenantId,
-    toSeq: head.seqNo,
+    while (true) {
+      const batch = await conn
+        .select({ seqNo: coreAuditLogs.seqNo, entryHash: coreAuditLogs.entryHash })
+        .from(coreAuditLogs)
+        .where(and(eq(coreAuditLogs.tenantId, tenantId), gt(coreAuditLogs.seqNo, lastSeq)))
+        .orderBy(asc(coreAuditLogs.seqNo))
+        .limit(AUDIT_PAGE_SIZE);
+      if (batch.length === 0) break;
+      entryCount += batch.length;
+      const tail = batch[batch.length - 1]!;
+      lastSeq = tail.seqNo;
+      headHash = tail.entryHash;
+      if (batch.length < AUDIT_PAGE_SIZE) break;
+    }
+
+    if (entryCount === 0) {
+      return { created: false };
+    }
+
+    const fromSeq = startAfterSeq + 1;
+    const checkpointNo = (lastCp?.checkpointNo ?? 0) + 1;
+    const checkpointBody = {
+      checkpointNo,
+      entryCount,
+      fromSeq,
+      headHash,
+      tenantId,
+      toSeq: lastSeq,
+    };
+
+    const { signatureHybrid, anchorSlh } = signCheckpointWithPlatform(checkpointBody);
+    const checkpointId = nodeCrypto.randomUUID();
+
+    await conn.insert(coreAuditCheckpoints).values({
+      id: checkpointId,
+      tenantId,
+      checkpointNo,
+      fromSeq,
+      toSeq: lastSeq,
+      headHash,
+      entryCount,
+      signatureHybridJson: signatureHybrid as unknown as Record<string, unknown>,
+      anchorSlhJson: anchorSlh as unknown as Record<string, unknown>,
+    });
+
+    return {
+      created: true,
+      checkpointId,
+      checkpointNo,
+      headHash,
+      entryCount,
+    };
   };
 
-  const { signatureHybrid, anchorSlh } = signCheckpointWithPlatform(checkpointBody);
-  const checkpointId = nodeCrypto.randomUUID();
-
-  await conn.insert(coreAuditCheckpoints).values({
-    id: checkpointId,
-    tenantId,
-    checkpointNo,
-    fromSeq,
-    toSeq: head.seqNo,
-    headHash: head.entryHash,
-    entryCount: newEntries.length,
-    signatureHybridJson: signatureHybrid as unknown as Record<string, unknown>,
-    anchorSlhJson: anchorSlh as unknown as Record<string, unknown>,
-  });
-
-  return {
-    created: true,
-    checkpointId,
-    checkpointNo,
-    headHash: head.entryHash,
-    entryCount: newEntries.length,
-  };
+  if (tx) return runner(tx);
+  return db.transaction(async (trx) => runner(trx));
 }
 
 export type AuditChainVerificationResult = {
@@ -176,49 +209,72 @@ export async function verifyAuditChain(
   conn: DbOrTx = db,
 ): Promise<AuditChainVerificationResult> {
   const ring = getPlatformMasterKeyring();
-  const entries = await conn
-    .select()
-    .from(coreAuditLogs)
-    .where(eq(coreAuditLogs.tenantId, tenantId))
-    .orderBy(asc(coreAuditLogs.seqNo));
-
   let prevHash = GENESIS_HASH;
+  let lastSeq = 0;
+  let entriesChecked = 0;
   const hashBySeq = new Map<number, string>();
 
-  for (const row of entries) {
-    if (row.prevHash !== prevHash) {
-      return {
-        valid: false,
-        tenantId,
-        entriesChecked: entries.length,
-        checkpointsChecked: 0,
-        brokenAtSeq: row.seqNo,
-        brokenCheckpointNo: null,
-        reason: `Broken prevHash link at seq ${row.seqNo}`,
-        signingKeyId: ring.signKid,
-      };
+  // Paginated scan prevents unbounded RAM spikes on shared hosting
+  while (true) {
+    const batch = await conn
+      .select()
+      .from(coreAuditLogs)
+      .where(and(eq(coreAuditLogs.tenantId, tenantId), gt(coreAuditLogs.seqNo, lastSeq)))
+      .orderBy(asc(coreAuditLogs.seqNo))
+      .limit(AUDIT_PAGE_SIZE);
+    if (batch.length === 0) break;
+
+    for (const row of batch) {
+      entriesChecked++;
+      if (row.seqNo !== lastSeq + 1) {
+        return {
+          valid: false,
+          tenantId,
+          entriesChecked,
+          checkpointsChecked: 0,
+          brokenAtSeq: row.seqNo,
+          brokenCheckpointNo: null,
+          reason: `Sequence gap detected: expected seq ${lastSeq + 1}, got ${row.seqNo}`,
+          signingKeyId: ring.signKid,
+        };
+      }
+      if (row.prevHash !== prevHash) {
+        return {
+          valid: false,
+          tenantId,
+          entriesChecked,
+          checkpointsChecked: 0,
+          brokenAtSeq: row.seqNo,
+          brokenCheckpointNo: null,
+          reason: `Broken prevHash link at seq ${row.seqNo}`,
+          signingKeyId: ring.signKid,
+        };
+      }
+      const tsIso = new Date(row.createdAt).toISOString();
+      const expected = computeAuditEntryHash({
+        prevHash: row.prevHash,
+        tenantId: row.tenantId,
+        payload: row.payloadJson,
+        timestampIso: tsIso,
+      });
+      if (expected !== row.entryHash) {
+        return {
+          valid: false,
+          tenantId,
+          entriesChecked,
+          checkpointsChecked: 0,
+          brokenAtSeq: row.seqNo,
+          brokenCheckpointNo: null,
+          reason: `SHA3-256 hash mismatch at seq ${row.seqNo} (payload or timestamp tampered)`,
+          signingKeyId: ring.signKid,
+        };
+      }
+      hashBySeq.set(row.seqNo, row.entryHash);
+      prevHash = row.entryHash;
+      lastSeq = row.seqNo;
     }
-    const tsIso = new Date(row.createdAt).toISOString();
-    const expected = computeAuditEntryHash({
-      prevHash: row.prevHash,
-      tenantId: row.tenantId,
-      payload: row.payloadJson,
-      timestampIso: tsIso,
-    });
-    if (expected !== row.entryHash) {
-      return {
-        valid: false,
-        tenantId,
-        entriesChecked: entries.length,
-        checkpointsChecked: 0,
-        brokenAtSeq: row.seqNo,
-        brokenCheckpointNo: null,
-        reason: `SHA3-256 hash mismatch at seq ${row.seqNo} (payload or timestamp tampered)`,
-        signingKeyId: ring.signKid,
-      };
-    }
-    hashBySeq.set(row.seqNo, row.entryHash);
-    prevHash = row.entryHash;
+
+    if (batch.length < AUDIT_PAGE_SIZE) break;
   }
 
   const checkpoints = await conn
@@ -227,13 +283,39 @@ export async function verifyAuditChain(
     .where(eq(coreAuditCheckpoints.tenantId, tenantId))
     .orderBy(asc(coreAuditCheckpoints.checkpointNo));
 
+  let expectedCpNo = 1;
+  let expectedFromSeq = 1;
   for (const cp of checkpoints) {
+    if (cp.checkpointNo !== expectedCpNo) {
+      return {
+        valid: false,
+        tenantId,
+        entriesChecked,
+        checkpointsChecked: checkpoints.length,
+        brokenAtSeq: cp.fromSeq,
+        brokenCheckpointNo: cp.checkpointNo,
+        reason: `Checkpoint sequence gap: expected #${expectedCpNo}, got #${cp.checkpointNo}`,
+        signingKeyId: ring.signKid,
+      };
+    }
+    if (cp.fromSeq !== expectedFromSeq) {
+      return {
+        valid: false,
+        tenantId,
+        entriesChecked,
+        checkpointsChecked: checkpoints.length,
+        brokenAtSeq: cp.fromSeq,
+        brokenCheckpointNo: cp.checkpointNo,
+        reason: `Checkpoint #${cp.checkpointNo} range gap: expected fromSeq ${expectedFromSeq}, got ${cp.fromSeq}`,
+        signingKeyId: ring.signKid,
+      };
+    }
     const seqHash = hashBySeq.get(cp.toSeq);
     if (seqHash !== cp.headHash) {
       return {
         valid: false,
         tenantId,
-        entriesChecked: entries.length,
+        entriesChecked,
         checkpointsChecked: checkpoints.length,
         brokenAtSeq: cp.toSeq,
         brokenCheckpointNo: cp.checkpointNo,
@@ -254,24 +336,26 @@ export async function verifyAuditChain(
       cp.signatureHybridJson as unknown as HybridSignatureV1,
       cp.anchorSlhJson as unknown as SlhDsaAnchorV1,
     );
-    if (!sigCheck.hybridValid || sigCheck.slhValid === false) {
+    if (!sigCheck.hybridValid || sigCheck.slhValid !== true) {
       return {
         valid: false,
         tenantId,
-        entriesChecked: entries.length,
+        entriesChecked,
         checkpointsChecked: checkpoints.length,
         brokenAtSeq: cp.toSeq,
         brokenCheckpointNo: cp.checkpointNo,
-        reason: `Checkpoint #${cp.checkpointNo} PQC signature invalid (hybrid=${sigCheck.hybridValid}, slh=${sigCheck.slhValid})`,
+        reason: `Checkpoint #${cp.checkpointNo} PQC signature/SLH anchor invalid (hybrid=${sigCheck.hybridValid}, slh=${sigCheck.slhValid})`,
         signingKeyId: ring.signKid,
       };
     }
+    expectedCpNo++;
+    expectedFromSeq = cp.toSeq + 1;
   }
 
   return {
     valid: true,
     tenantId,
-    entriesChecked: entries.length,
+    entriesChecked,
     checkpointsChecked: checkpoints.length,
     brokenAtSeq: null,
     brokenCheckpointNo: null,

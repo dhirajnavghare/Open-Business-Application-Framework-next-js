@@ -28,7 +28,7 @@ export function CardTitle({ className, ...props }: React.HTMLAttributes<HTMLHead
 }
 
 export function CardDescription({ className, ...props }: React.HTMLAttributes<HTMLParagraphElement>) {
-  return <p className={cn("text-xs text-slate-500", className)} {...props} />;
+  return <p className={cn("text-sm text-slate-600 leading-relaxed", className)} {...props} />;
 }
 
 export function CardContent({ className, ...props }: React.HTMLAttributes<HTMLDivElement>) {
@@ -87,7 +87,7 @@ export function TableHead({ className, ...props }: React.ThHTMLAttributes<HTMLTa
   return (
     <th
       className={cn(
-        "h-10 px-3 text-left align-middle text-[11px] font-semibold uppercase tracking-wide text-slate-500 whitespace-nowrap",
+        "h-11 px-3.5 text-left align-middle text-xs font-semibold uppercase tracking-wide text-slate-600 whitespace-nowrap",
         className,
       )}
       {...props}
@@ -96,5 +96,5 @@ export function TableHead({ className, ...props }: React.ThHTMLAttributes<HTMLTa
 }
 
 export function TableCell({ className, ...props }: React.TdHTMLAttributes<HTMLTableCellElement>) {
-  return <td className={cn("px-3 py-2.5 align-middle text-sm text-slate-800", className)} {...props} />;
+  return <td className={cn("px-3.5 py-3 align-middle text-sm text-slate-800", className)} {...props} />;
 }

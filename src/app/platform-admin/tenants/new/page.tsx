@@ -1,3 +1,4 @@
+import { requirePlatformAdmin } from "@/core/security/guard";
 import { ProvisionTenantForm } from "@/components/admin/provision-tenant-form";
 
 export default async function NewTenantPage({
@@ -5,6 +6,7 @@ export default async function NewTenantPage({
 }: {
   searchParams: Promise<{ preset?: string }>;
 }) {
+  await requirePlatformAdmin();
   const sp = await searchParams;
   return (
     <div className="mx-auto max-w-4xl space-y-5">

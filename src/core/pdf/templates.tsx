@@ -3,6 +3,7 @@ import path from "node:path";
 import React from "react";
 import { Document, Font, Image, Page, StyleSheet, Text, View, renderToBuffer } from "@react-pdf/renderer";
 import QRCode from "qrcode";
+import { compareMoney, subMoney } from "@/lib/decimal";
 
 let fontsRegistered = false;
 
@@ -230,16 +231,20 @@ async function makeQr(data: string): Promise<string> {
 export async function renderInvoicePdfBuffer(data: PdfInvoiceData): Promise<Buffer> {
   ensureFontsRegistered();
   const verifyQr = await makeQr(data.verifyUrl);
-  const upiQr = data.upiVpa
-    ? await makeQr(
-        `upi://pay?pa=${encodeURIComponent(data.upiVpa)}&pn=${encodeURIComponent(data.tenantName)}&am=${data.grandTotal}&cu=INR&tn=${encodeURIComponent(data.invoiceNumber)}`,
-      )
-    : null;
+  const balanceDue = subMoney(data.grandTotal, data.paidAmount);
+  const upiAmount = compareMoney(balanceDue, "0.00") > 0 ? balanceDue : "0.00";
+  const upiQr =
+    data.upiVpa && compareMoney(upiAmount, "0.00") > 0
+      ? await makeQr(
+          `upi://pay?pa=${encodeURIComponent(data.upiVpa)}&pn=${encodeURIComponent(data.tenantName)}&am=${encodeURIComponent(upiAmount)}&cu=INR&tn=${encodeURIComponent(data.invoiceNumber)}`,
+        )
+      : null;
 
   if (data.template === "thermal_80mm") {
+    const estimatedHeight = Math.max(360, 260 + data.lines.length * 24);
     const doc = (
       <Document>
-        <Page size={{ width: 226.77, height: 640 }} style={styles.pageThermal}>
+        <Page size={{ width: 226.77, height: estimatedHeight }} style={styles.pageThermal}>
           <Text style={{ fontWeight: "bold", fontSize: 10, textAlign: "center" }}>
             {data.tenantLegalName}
           </Text>
@@ -301,29 +306,29 @@ export async function renderInvoicePdfBuffer(data: PdfInvoiceData): Promise<Buff
           {data.mandi ? (
             <View style={{ borderWidth: 0.75, borderColor: "#cbd5e1", padding: 8, marginBottom: 8 }}>
               <Text style={styles.deva}>माल / Commodity: {data.mandi.commodity}</Text>
-              <Text>Bags / पोती: {data.mandi.bagsCount} | Gross: {data.mandi.grossWeightKg} kg | Tare: {data.mandi.tareWeightKg} kg</Text>
+              <Text style={styles.deva}>पोती / Bags: {data.mandi.bagsCount} | Gross: {data.mandi.grossWeightKg} kg | Tare: {data.mandi.tareWeightKg} kg</Text>
               <Text style={{ fontWeight: "bold", marginTop: 2 }}>
                 Net Weight: {data.mandi.netWeightKg} kg | Rate/Qtl: Rs. {data.mandi.ratePerQuintal}
               </Text>
               <Text style={{ marginTop: 4 }}>Gross Value: Rs. {data.mandi.grossValue}</Text>
-              <Text>Less Hamali (हमाली): Rs. {data.mandi.hamaliCharge}</Text>
-              <Text>Less Tulai (तुलाई): Rs. {data.mandi.tulaiCharge}</Text>
-              <Text>Less Commission ({data.mandi.commissionPct}%): Rs. {data.mandi.commissionAmount}</Text>
-              <Text style={{ fontWeight: "bold", fontSize: 10, marginTop: 4 }}>
-                Net Payable / निव्वळ देय: Rs. {data.mandi.netPayable}
+              <Text style={styles.deva}>वजा हमाली (Less Hamali): Rs. {data.mandi.hamaliCharge}</Text>
+              <Text style={styles.deva}>वजा तुलाई (Less Tulai): Rs. {data.mandi.tulaiCharge}</Text>
+              <Text style={styles.deva}>वजा कमिशन (Commission {data.mandi.commissionPct}%): Rs. {data.mandi.commissionAmount}</Text>
+              <Text style={[styles.deva, { fontSize: 10, marginTop: 4 }]}>
+                निव्वळ देय / Net Payable: Rs. {data.mandi.netPayable}
               </Text>
             </View>
           ) : (
             <View>
               <View style={styles.tableHeader}>
-                <Text style={{ width: "45%" }}>Item / तपशील</Text>
+                <Text style={[styles.deva, { width: "45%" }]}>तपशील / Item</Text>
                 <Text style={{ width: "15%", textAlign: "right" }}>Qty</Text>
                 <Text style={{ width: "20%", textAlign: "right" }}>Rate</Text>
                 <Text style={{ width: "20%", textAlign: "right" }}>Amount</Text>
               </View>
               {data.lines.map((l, i) => (
                 <View key={i} style={styles.tableRow}>
-                  <Text style={{ width: "45%" }}>{l.description}</Text>
+                  <Text style={[styles.deva, { width: "45%" }]}>{l.description}</Text>
                   <Text style={{ width: "15%", textAlign: "right" }}>{l.qty}</Text>
                   <Text style={{ width: "20%", textAlign: "right" }}>{l.rate}</Text>
                   <Text style={{ width: "20%", textAlign: "right" }}>{l.lineTotal}</Text>
@@ -331,7 +336,7 @@ export async function renderInvoicePdfBuffer(data: PdfInvoiceData): Promise<Buff
               ))}
               <View style={styles.totalsBox}>
                 <View style={styles.grandTotalRow}>
-                  <Text>Total (एकूण)</Text>
+                  <Text style={styles.deva}>एकूण / Total</Text>
                   <Text>Rs. {data.grandTotal}</Text>
                 </View>
               </View>
@@ -437,6 +442,12 @@ export async function renderInvoicePdfBuffer(data: PdfInvoiceData): Promise<Buff
             <View style={styles.totalRow}>
               <Text>IGST</Text>
               <Text>Rs. {data.igstTotal}</Text>
+            </View>
+          )}
+          {Number(data.roundOff) !== 0 && (
+            <View style={styles.totalRow}>
+              <Text>Round Off</Text>
+              <Text>Rs. {data.roundOff}</Text>
             </View>
           )}
           <View style={styles.grandTotalRow}>

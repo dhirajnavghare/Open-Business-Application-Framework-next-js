@@ -1,5 +1,5 @@
 import nodeCrypto from "node:crypto";
-import { and, desc, eq } from "drizzle-orm";
+import { and, asc, desc, eq } from "drizzle-orm";
 import { db, type DbOrTx } from "@/db";
 import {
   coreCatalogItems,
@@ -8,14 +8,36 @@ import {
   modBillingInvoices,
   modBillingMandiSettlements,
   modBillingPayments,
+  modLogisticsLrs,
+  tenantModules,
+  tenantProfiles,
 } from "@/db/schema";
 import { registerHook } from "@/core/hooks/registry";
 import { getNextDocumentNumber } from "@/core/sequences/next-number";
+import { parseLogisticsConfig } from "@/modules/logistics_lr/config";
 
 export function registerBillingHooks() {
-  // When Logistics verifies a POD and Billing is enabled for that tenant,
-  // automatically draft a freight invoice inside the exact same InnoDB transaction.
+  // When Logistics verifies a POD and Billing is enabled (and policy flag is ON),
+  // auto-draft a freight invoice respecting tenant taxMode and link it back on the LR.
   registerHook("pod.verified", "billing", "billing:draft-freight-invoice-on-pod", async (payload, tx) => {
+    const [logMod] = await tx
+      .select({ configJson: tenantModules.configJson })
+      .from(tenantModules)
+      .where(
+        and(eq(tenantModules.tenantId, payload.tenantId), eq(tenantModules.moduleKey, "logistics_lr")),
+      )
+      .limit(1);
+    const logCfg = parseLogisticsConfig(logMod?.configJson);
+    if (!logCfg.autoDraftFreightInvoiceOnPod) {
+      return;
+    }
+
+    const [profile] = await tx
+      .select({ taxMode: tenantProfiles.taxMode })
+      .from(tenantProfiles)
+      .where(eq(tenantProfiles.tenantId, payload.tenantId))
+      .limit(1);
+
     const invoiceNumber = await getNextDocumentNumber(payload.tenantId, "INVOICE", tx, {
       prefix: "FRT",
     });
@@ -31,7 +53,7 @@ export function registerBillingHooks() {
       partyId: payload.consignorId,
       issueDate,
       dueDate,
-      taxMode: "NON_GST",
+      taxMode: profile?.taxMode ?? "NON_GST",
       subtotal: payload.totalFreight,
       grandTotal: payload.totalFreight,
       status: "DRAFT",
@@ -52,6 +74,11 @@ export function registerBillingHooks() {
       lineTotal: payload.totalFreight,
       sortOrder: 0,
     });
+
+    await tx
+      .update(modLogisticsLrs)
+      .set({ invoiceId, updatedAt: new Date() })
+      .where(and(eq(modLogisticsLrs.id, payload.lrId), eq(modLogisticsLrs.tenantId, payload.tenantId)));
   });
 }
 
@@ -76,7 +103,10 @@ export async function getBillingWorkspaceData(tenantId: string, conn: DbOrTx = d
       docSignatureId: modBillingInvoices.docSignatureId,
     })
     .from(modBillingInvoices)
-    .innerJoin(coreParties, eq(modBillingInvoices.partyId, coreParties.id))
+    .innerJoin(
+      coreParties,
+      and(eq(modBillingInvoices.partyId, coreParties.id), eq(coreParties.tenantId, tenantId)),
+    )
     .where(eq(modBillingInvoices.tenantId, tenantId))
     .orderBy(desc(modBillingInvoices.createdAt))
     .limit(100);
@@ -93,7 +123,7 @@ export async function getBillingWorkspaceData(tenantId: string, conn: DbOrTx = d
     })
     .from(coreParties)
     .where(and(eq(coreParties.tenantId, tenantId), eq(coreParties.active, true)))
-    .orderBy(coreParties.name);
+    .orderBy(asc(coreParties.name));
 
   const items = await conn
     .select({
@@ -108,7 +138,7 @@ export async function getBillingWorkspaceData(tenantId: string, conn: DbOrTx = d
     })
     .from(coreCatalogItems)
     .where(and(eq(coreCatalogItems.tenantId, tenantId), eq(coreCatalogItems.active, true)))
-    .orderBy(coreCatalogItems.name);
+    .orderBy(asc(coreCatalogItems.name));
 
   const payments = await conn
     .select({
@@ -122,7 +152,10 @@ export async function getBillingWorkspaceData(tenantId: string, conn: DbOrTx = d
       paymentDate: modBillingPayments.paymentDate,
     })
     .from(modBillingPayments)
-    .innerJoin(coreParties, eq(modBillingPayments.partyId, coreParties.id))
+    .innerJoin(
+      coreParties,
+      and(eq(modBillingPayments.partyId, coreParties.id), eq(coreParties.tenantId, tenantId)),
+    )
     .where(eq(modBillingPayments.tenantId, tenantId))
     .orderBy(desc(modBillingPayments.paymentDate))
     .limit(50);
@@ -139,7 +172,13 @@ export async function getBillingWorkspaceData(tenantId: string, conn: DbOrTx = d
       partyName: coreParties.name,
     })
     .from(modBillingMandiSettlements)
-    .innerJoin(coreParties, eq(modBillingMandiSettlements.partyId, coreParties.id))
+    .innerJoin(
+      coreParties,
+      and(
+        eq(modBillingMandiSettlements.partyId, coreParties.id),
+        eq(coreParties.tenantId, tenantId),
+      ),
+    )
     .where(eq(modBillingMandiSettlements.tenantId, tenantId))
     .orderBy(desc(modBillingMandiSettlements.createdAt))
     .limit(30);

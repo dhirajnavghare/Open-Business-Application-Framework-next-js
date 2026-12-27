@@ -15,6 +15,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Badge, Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input, Label, Select } from "@/components/ui/fields";
+import { ConfirmDialog, InlineHint } from "@/components/ui/ux";
 
 export function TenantModuleMatrix({
   tenantId,
@@ -38,17 +39,29 @@ export function TenantModuleMatrix({
   const router = useRouter();
   const [modules, setModules] = useState(initialModules);
   const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [confirmRotateOpen, setConfirmRotateOpen] = useState(false);
   const [primaryColor, setPrimaryColor] = useState(profile.primaryColor);
   const [accentColor, setAccentColor] = useState(profile.accentColor);
   const [taxMode, setTaxMode] = useState(profile.taxMode);
   const [defaultLandingPath, setDefaultLandingPath] = useState(profile.defaultLandingPath);
   const [terminology, setTerminology] = useState<Record<string, string>>({
+    ...profile.terminology,
     party: profile.terminology.party ?? "Party",
     parties: profile.terminology.parties ?? "Parties",
     item: profile.terminology.item ?? "Item",
     invoice: profile.terminology.invoice ?? "Invoice",
     unit: profile.terminology.unit ?? "Unit",
   });
+
+  const enabledPaths = [
+    { path: "/dashboard", label: "Overview Dashboard (/dashboard)" },
+    ...modules
+      .filter((m) => m.enabled)
+      .map((m) => ({
+        path: MODULE_MANIFESTS[m.moduleKey].routePrefix,
+        label: `${MODULE_MANIFESTS[m.moduleKey].shortName} (${MODULE_MANIFESTS[m.moduleKey].routePrefix})`,
+      })),
+  ];
 
   const handleToggle = async (moduleKey: ModuleKey, nextEnabled: boolean) => {
     setBusyKey(moduleKey);
@@ -64,11 +77,11 @@ export function TenantModuleMatrix({
         ),
       );
       toast.success(
-        `${MODULE_MANIFESTS[moduleKey].shortName} ${nextEnabled ? "ENABLED" : "DISABLED"} immediately (cache tag invalidated).`,
+        `${MODULE_MANIFESTS[moduleKey].shortName} ${nextEnabled ? "ENABLED" : "DISABLED"} immediately.`,
       );
       router.refresh();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Toggle failed");
+      toast.error(err instanceof Error ? err.message : "Could not change feature status.");
     } finally {
       setBusyKey(null);
     }
@@ -78,10 +91,10 @@ export function TenantModuleMatrix({
     setBusyKey(`cfg:${moduleKey}`);
     try {
       await updateModuleConfigAction({ tenantId, moduleKey, config });
-      toast.success(`${MODULE_MANIFESTS[moduleKey].shortName} policy flags saved.`);
+      toast.success(`${MODULE_MANIFESTS[moduleKey].shortName} settings saved.`);
       router.refresh();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Invalid policy configuration");
+      toast.error(err instanceof Error ? err.message : "Please check the setting values and try again.");
     } finally {
       setBusyKey(null);
     }
@@ -107,29 +120,37 @@ export function TenantModuleMatrix({
         defaultLandingPath,
         terminology,
       });
-      toast.success("Branding, tax mode & terminology saved.");
+      toast.success("Branding, tax mode, and custom wording saved.");
       router.refresh();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Save failed");
+      toast.error(err instanceof Error ? err.message : "Could not save branding settings.");
     } finally {
       setBusyKey(null);
     }
   };
 
   const handleOpenWorkspace = async () => {
-    await switchActiveTenantAction(tenantId);
-    router.push("/dashboard");
-    router.refresh();
+    setBusyKey("open");
+    try {
+      await switchActiveTenantAction(tenantId);
+      router.push("/dashboard");
+      router.refresh();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not open this workspace.");
+    } finally {
+      setBusyKey(null);
+    }
   };
 
   const handleRotateKey = async () => {
     setBusyKey("rotate");
     try {
       const res = await rotateTenantDekAction(tenantId);
-      toast.success(`DEK rotated to v${res.newVersion} (${res.newKid})`);
+      toast.success(`Encryption key updated to v${res.newVersion}. Old records stay readable.`);
+      setConfirmRotateOpen(false);
       router.refresh();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Rotation failed");
+      toast.error(err instanceof Error ? err.message : "Key rotation failed.");
     } finally {
       setBusyKey(null);
     }
@@ -138,18 +159,22 @@ export function TenantModuleMatrix({
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap gap-2">
-        <Button onClick={handleOpenWorkspace} size="sm">
-          <ArrowUpRight className="h-4 w-4" /> Open Tenant Workspace
+        <Button onClick={handleOpenWorkspace} disabled={busyKey === "open"}>
+          <ArrowUpRight className="h-4 w-4" aria-hidden="true" /> Open Tenant Workspace
         </Button>
         <Button
           variant="outline"
-          size="sm"
-          onClick={handleRotateKey}
+          onClick={() => setConfirmRotateOpen(true)}
           disabled={busyKey === "rotate"}
         >
-          <KeyRound className="h-4 w-4 text-teal-700" /> Rotate Tenant DEK
+          <KeyRound className="h-4 w-4 text-teal-700" aria-hidden="true" /> Rotate Encryption Key
         </Button>
       </div>
+
+      <InlineHint>
+        Turn features ON or OFF at any time. Turning a feature OFF hides it from staff immediately
+        but <strong>keeps all saved records safe</strong>.
+      </InlineHint>
 
       <div className="grid gap-4 lg:grid-cols-2">
         {MODULE_KEYS.map((key) => {
@@ -160,14 +185,14 @@ export function TenantModuleMatrix({
             configJson: manifest.defaultConfig,
           };
           return (
-            <Card key={key} className={state.enabled ? "border-teal-300" : "opacity-85"}>
+            <Card key={key} className={state.enabled ? "border-teal-300" : "bg-slate-50/60"}>
               <CardHeader className="pb-3">
                 <div className="flex items-start justify-between gap-3">
                   <div>
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <CardTitle>{manifest.name}</CardTitle>
                       <Badge variant={state.enabled ? "success" : "secondary"}>
-                        {state.enabled ? "ON" : "OFF"}
+                        {state.enabled ? "Active" : "Turned off"}
                       </Badge>
                     </div>
                     <CardDescription className="mt-1">{manifest.description}</CardDescription>
@@ -180,39 +205,57 @@ export function TenantModuleMatrix({
                     data-testid={`toggle-${key}`}
                     onClick={() => handleToggle(key, !state.enabled)}
                   >
-                    <Power className="h-3.5 w-3.5" />
-                    {state.enabled ? "Disable" : "Enable"}
+                    <Power className="h-3.5 w-3.5" aria-hidden="true" />
+                    {busyKey === key ? "Saving..." : state.enabled ? "Turn Off" : "Turn On"}
                   </Button>
                 </div>
               </CardHeader>
-              <CardContent className="space-y-3 border-t border-slate-100 pt-3">
+              <CardContent className="space-y-3 border-t border-slate-200/70 pt-3">
                 {manifest.policyFields.map((f) => {
                   const val = state.configJson[f.key] ?? manifest.defaultConfig[f.key];
+                  const fieldId = `cfg-${key}-${f.key}`;
                   return (
-                    <div key={f.key} className="flex items-center justify-between gap-3 text-xs">
+                    <div key={f.key} className="flex items-center justify-between gap-3 text-sm">
                       <div className="min-w-0">
-                        <div className="font-medium text-slate-800">{f.label}</div>
-                        <div className="text-[11px] text-slate-500">{f.description}</div>
+                        <label htmlFor={fieldId} className="font-medium text-slate-800 cursor-pointer">
+                          {f.label}
+                        </label>
+                        <div className="text-xs text-slate-600">{f.description}</div>
                       </div>
                       {f.type === "boolean" && (
                         <input
+                          id={fieldId}
                           type="checkbox"
                           checked={Boolean(val)}
                           onChange={(e) => updateLocalConfig(key, f.key, e.target.checked)}
-                          className="h-4 w-4 accent-teal-700"
+                          className="h-5 w-5 shrink-0 accent-teal-700 cursor-pointer"
                         />
                       )}
                       {f.type === "number" && (
                         <Input
+                          id={fieldId}
                           type="number"
-                          className="h-8 w-24 text-right"
+                          className="h-9 w-24 shrink-0 text-right"
                           value={String(val ?? 0)}
-                          onChange={(e) => updateLocalConfig(key, f.key, Number(e.target.value))}
+                          onChange={(e) => {
+                            const raw = e.target.value;
+                            updateLocalConfig(key, f.key, raw === "" ? 0 : Number(raw));
+                          }}
+                        />
+                      )}
+                      {f.type === "string" && (
+                        <Input
+                          id={fieldId}
+                          type="text"
+                          className="h-9 w-40 shrink-0"
+                          value={String(val ?? "")}
+                          onChange={(e) => updateLocalConfig(key, f.key, e.target.value)}
                         />
                       )}
                       {f.type === "select" && (
                         <Select
-                          className="h-8 w-40"
+                          id={fieldId}
+                          className="h-9 w-44 shrink-0"
                           value={String(val ?? "")}
                           onChange={(e) => updateLocalConfig(key, f.key, e.target.value)}
                         >
@@ -226,10 +269,8 @@ export function TenantModuleMatrix({
                     </div>
                   );
                 })}
-                <div className="flex items-center justify-between pt-1">
-                  <span className="text-[10px] text-slate-400 font-mono">
-                    {manifest.routePrefix}
-                  </span>
+                <div className="flex items-center justify-between pt-2">
+                  <span className="text-xs text-slate-500">Page: {manifest.routePrefix}</span>
                   <Button
                     type="button"
                     size="sm"
@@ -237,7 +278,8 @@ export function TenantModuleMatrix({
                     disabled={busyKey === `cfg:${key}`}
                     onClick={() => handleSaveConfig(key, state.configJson)}
                   >
-                    <Save className="h-3.5 w-3.5" /> Save Policy
+                    <Save className="h-3.5 w-3.5" aria-hidden="true" />
+                    {busyKey === `cfg:${key}` ? "Saving..." : "Save Settings"}
                   </Button>
                 </div>
               </CardContent>
@@ -249,39 +291,78 @@ export function TenantModuleMatrix({
       <Card>
         <CardHeader>
           <CardTitle className="flex items-center gap-2">
-            <ShieldCheck className="h-4 w-4 text-teal-700" />
-            Branding, Tax Mode & Vertical Terminology
+            <ShieldCheck className="h-5 w-5 text-teal-700" aria-hidden="true" />
+            Colors, Tax Mode & Custom Wording
           </CardTitle>
           <CardDescription>
-            Injected live into UI components via <code className="font-mono">useTerminology()</code> and per-tenant CSS variables.
+            Customize labels to match this business (for example, rename &ldquo;Party&rdquo; to
+            &ldquo;Buyer&rdquo;, &ldquo;Student&rdquo;, or &ldquo;Brand Principal&rdquo;).
           </CardDescription>
         </CardHeader>
         <CardContent>
           <form onSubmit={handleSaveBranding} className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-            <div className="space-y-1">
-              <Label>Primary Brand Color</Label>
-              <Input type="color" value={primaryColor} onChange={(e) => setPrimaryColor(e.target.value)} className="h-9 p-1" />
+            <div className="space-y-1.5">
+              <Label htmlFor="brand-primary">Main Color</Label>
+              <div className="flex items-center gap-2">
+                <Input
+                  id="brand-primary"
+                  type="color"
+                  value={primaryColor}
+                  onChange={(e) => setPrimaryColor(e.target.value)}
+                  className="h-10 w-16 p-1 cursor-pointer"
+                />
+                <span className="font-mono text-xs text-slate-600">{primaryColor}</span>
+              </div>
             </div>
-            <div className="space-y-1">
-              <Label>Accent Color</Label>
-              <Input type="color" value={accentColor} onChange={(e) => setAccentColor(e.target.value)} className="h-9 p-1" />
+            <div className="space-y-1.5">
+              <Label htmlFor="brand-accent">Highlight Color</Label>
+              <div className="flex items-center gap-2">
+                <Input
+                  id="brand-accent"
+                  type="color"
+                  value={accentColor}
+                  onChange={(e) => setAccentColor(e.target.value)}
+                  className="h-10 w-16 p-1 cursor-pointer"
+                />
+                <span className="font-mono text-xs text-slate-600">{accentColor}</span>
+              </div>
             </div>
-            <div className="space-y-1">
-              <Label>Tax Mode</Label>
-              <Select value={taxMode} onChange={(e) => setTaxMode(e.target.value as "GST" | "NON_GST" | "COMPOSITION")}>
-                <option value="GST">GST</option>
-                <option value="NON_GST">NON_GST</option>
-                <option value="COMPOSITION">COMPOSITION</option>
+            <div className="space-y-1.5">
+              <Label htmlFor="brand-tax-mode">Tax Mode</Label>
+              <Select
+                id="brand-tax-mode"
+                value={taxMode}
+                onChange={(e) => setTaxMode(e.target.value as "GST" | "NON_GST" | "COMPOSITION")}
+              >
+                <option value="GST">GST Billing</option>
+                <option value="NON_GST">Non-GST / Bill of Supply</option>
+                <option value="COMPOSITION">Composition GST</option>
               </Select>
             </div>
-            <div className="space-y-1">
-              <Label>Default Landing Path</Label>
-              <Input value={defaultLandingPath} onChange={(e) => setDefaultLandingPath(e.target.value)} />
+            <div className="space-y-1.5">
+              <Label htmlFor="brand-landing">First Page After Sign-In</Label>
+              <Select
+                id="brand-landing"
+                value={defaultLandingPath}
+                onChange={(e) => setDefaultLandingPath(e.target.value)}
+              >
+                {enabledPaths.map((p) => (
+                  <option key={p.path} value={p.path}>
+                    {p.label}
+                  </option>
+                ))}
+                {!enabledPaths.some((p) => p.path === defaultLandingPath) && (
+                  <option value={defaultLandingPath}>{defaultLandingPath}</option>
+                )}
+              </Select>
             </div>
             {Object.entries(terminology).map(([k, v]) => (
-              <div key={k} className="space-y-1">
-                <Label className="capitalize">Term: {k}</Label>
+              <div key={k} className="space-y-1.5">
+                <Label htmlFor={`term-${k}`} className="capitalize">
+                  Word for &ldquo;{k}&rdquo;
+                </Label>
                 <Input
+                  id={`term-${k}`}
                   value={v}
                   onChange={(e) => setTerminology((prev) => ({ ...prev, [k]: e.target.value }))}
                 />
@@ -289,12 +370,23 @@ export function TenantModuleMatrix({
             ))}
             <div className="flex items-end sm:col-span-2 lg:col-span-4">
               <Button type="submit" disabled={busyKey === "branding"}>
-                <CheckCircle2 className="h-4 w-4" /> Save Branding & Terminology
+                <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
+                {busyKey === "branding" ? "Saving..." : "Save Branding & Wording"}
               </Button>
             </div>
           </form>
         </CardContent>
       </Card>
+
+      <ConfirmDialog
+        open={confirmRotateOpen}
+        title="Rotate this workspace's encryption key?"
+        description="A brand-new encryption key will be created for future records. All older encrypted records stay readable automatically with zero downtime."
+        confirmLabel="Yes, Rotate Key"
+        busy={busyKey === "rotate"}
+        onCancel={() => setConfirmRotateOpen(false)}
+        onConfirm={handleRotateKey}
+      />
     </div>
   );
 }

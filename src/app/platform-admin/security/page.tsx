@@ -3,10 +3,12 @@ import { ShieldCheck, Lock, Cpu } from "lucide-react";
 import { db } from "@/db";
 import { coreAuditLogs, tenantCryptoKeys, tenants } from "@/db/schema";
 import { getCryptoInventory, getPublicPlatformKeySummary } from "@/core/crypto";
+import { requirePlatformAdmin } from "@/core/security/guard";
 import { SecurityDashboardClient } from "@/components/admin/security-dashboard-client";
 import { Badge, Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 
 export default async function PlatformSecurityPage() {
+  await requirePlatformAdmin();
   const inventory = getCryptoInventory();
   const keySummary = getPublicPlatformKeySummary();
 

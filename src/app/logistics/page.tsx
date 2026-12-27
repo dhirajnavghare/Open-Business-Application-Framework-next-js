@@ -9,6 +9,7 @@ export default async function LogisticsPage() {
     <LogisticsWorkspace
       lrs={data.lrs}
       parties={data.parties}
+      vehicles={data.vehicles}
       manifests={data.manifests}
       expenses={data.expenses}
     />

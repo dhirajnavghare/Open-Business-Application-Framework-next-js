@@ -35,6 +35,18 @@ const MAGIC_SIGNATURES: Array<{ mime: AllowedMimeType; test: (b: Buffer) => bool
   },
 ];
 
+function deriveDownloadSigningKey(): Buffer {
+  return Buffer.from(
+    nodeCrypto.hkdfSync(
+      "sha256",
+      Buffer.from(getBetterAuthSecret(), "utf8"),
+      Buffer.from("obaf-download-token-salt-v1", "utf8"),
+      Buffer.from("obaf-signed-download-v1", "utf8"),
+      32,
+    ),
+  );
+}
+
 export function detectAndValidateMime(
   buffer: Buffer,
   declaredMime: string,
@@ -56,38 +68,59 @@ export function detectAndValidateMime(
     }
   }
   if (declaredMime === "text/csv") {
-    const sample = buffer.subarray(0, Math.min(512, buffer.length));
-    const hasNull = sample.includes(0x00);
-    if (!hasNull) return { ok: true, mime: "text/csv", ext: "csv" };
+    // Reject binary null bytes and obvious HTML/SVG polyglot markers
+    if (buffer.includes(0x00)) {
+      return { ok: false, reason: "CSV file contains binary bytes." };
+    }
+    const textSample = buffer.subarray(0, Math.min(2048, buffer.length)).toString("utf8").trimStart().toLowerCase();
+    if (textSample.startsWith("<!doctype") || textSample.startsWith("<html") || textSample.startsWith("<svg") || textSample.startsWith("<script")) {
+      return { ok: false, reason: "HTML/SVG content rejected for CSV upload." };
+    }
+    return { ok: true, mime: "text/csv", ext: "csv" };
   }
   return { ok: false, reason: "File magic bytes do not match an allowed upload type." };
 }
 
 export function generateStorageKey(tenantId: string, ext: string): string {
   const safeTenant = tenantId.replace(/[^a-zA-Z0-9-]/g, "");
+  if (!safeTenant) {
+    throw new Error("Invalid tenantId for storage key generation.");
+  }
   const safeExt = ext.replace(/[^a-z0-9]/gi, "").toLowerCase() || "bin";
   const datePart = new Date().toISOString().slice(0, 10).replace(/-/g, "");
   return path.posix.join(safeTenant, datePart, `${nodeCrypto.randomUUID()}.${safeExt}`);
 }
 
-export function signDownloadToken(attachmentId: string, tenantId: string, ttlSeconds = 300): string {
+export function signDownloadToken(
+  attachmentId: string,
+  tenantId: string,
+  ttlSeconds = 300,
+  userId = "any",
+): string {
   const exp = Math.floor(Date.now() / 1000) + ttlSeconds;
-  const payload = `${attachmentId}.${tenantId}.${exp}`;
+  const payload = `${attachmentId}.${tenantId}.${userId}.${exp}`;
   const sig = nodeCrypto
-    .createHmac("sha256", getBetterAuthSecret())
+    .createHmac("sha256", deriveDownloadSigningKey())
     .update(payload)
     .digest("base64url");
   return `${exp}.${sig}`;
 }
 
-export function verifyDownloadToken(attachmentId: string, tenantId: string, token: string): boolean {
-  const [expStr, sig] = token.split(".");
-  if (!expStr || !sig) return false;
+export function verifyDownloadToken(
+  attachmentId: string,
+  tenantId: string,
+  token: string,
+  userId = "any",
+): boolean {
+  const parts = token.split(".");
+  if (parts.length !== 2) return false;
+  const [expStr, sig] = parts;
+  if (!expStr || !sig || !/^\d+$/.test(expStr)) return false;
   const exp = Number(expStr);
-  if (!Number.isFinite(exp) || exp < Math.floor(Date.now() / 1000)) return false;
+  if (!Number.isSafeInteger(exp) || exp < Math.floor(Date.now() / 1000)) return false;
   const expected = nodeCrypto
-    .createHmac("sha256", getBetterAuthSecret())
-    .update(`${attachmentId}.${tenantId}.${exp}`)
+    .createHmac("sha256", deriveDownloadSigningKey())
+    .update(`${attachmentId}.${tenantId}.${userId}.${exp}`)
     .digest("base64url");
   return timingSafeEqualStr(sig, expected);
 }

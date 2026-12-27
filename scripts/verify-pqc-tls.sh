@@ -15,12 +15,14 @@ fi
 echo "==> Checking TLS 1.3 hybrid X25519MLKEM768 negotiation against ${HOST}:${PORT}..."
 OUTPUT="$(echo | openssl s_client -connect "${HOST}:${PORT}" -servername "${HOST}" -tls1_3 -groups X25519MLKEM768 2>&1 || true)"
 
-echo "$OUTPUT" | grep -E "Protocol|Cipher|Server Temp Key|Peer signature|Verification" || true
+echo "$OUTPUT" | grep -E "Protocol|Cipher|Server Temp Key|Negotiated TLS1\.3 group|Peer signature|Verification" || true
 
-if echo "$OUTPUT" | grep -qi "X25519MLKEM768"; then
-  echo "PASS: X25519MLKEM768 post-quantum hybrid key exchange negotiated!"
+# Strictly match negotiated key-exchange line (avoids false positive when OpenSSL echoes -groups error!)
+if echo "$OUTPUT" | grep -qiE "^[[:space:]]*(Server Temp Key|Negotiated TLS1\.3 group):.*X25519MLKEM768" && \
+   echo "$OUTPUT" | grep -qiE "^[[:space:]]*Verification:[[:space:]]*OK"; then
+  echo "PASS: X25519MLKEM768 post-quantum hybrid key exchange negotiated and certificate verified!"
   exit 0
 else
-  echo "WARN: X25519MLKEM768 was NOT negotiated. Ensure OpenSSL 3.5+ on client and Cloudflare Proxy / Caddy Go 1.26+ / Nginx OpenSSL 3.5+ on server."
+  echo "FAIL: Verified X25519MLKEM768 TLS 1.3 handshake was NOT confirmed."
   exit 2
 fi

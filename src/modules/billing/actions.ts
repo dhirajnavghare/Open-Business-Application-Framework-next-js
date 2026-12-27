@@ -2,7 +2,7 @@
 
 import nodeCrypto from "node:crypto";
 import { revalidatePath } from "next/cache";
-import { and, desc, eq } from "drizzle-orm";
+import { and, count, desc, eq, gte } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "@/db";
 import {
@@ -14,9 +14,16 @@ import {
   modBillingInvoices,
   modBillingMandiSettlements,
   modBillingPayments,
+  modInventoryBatches,
+  modInventoryGodowns,
+  tenantModules,
   tenantProfiles,
+  tenantQuotas,
 } from "@/db/schema";
-import { requireActionContext } from "@/core/security/guard";
+import { hasRolePermission, requireActionContext } from "@/core/security/guard";
+import { getActiveCustomFields } from "@/core/custom-fields/queries";
+import { validateCustomFields } from "@/core/custom-fields/schema";
+import { dispatchTenantWebhooks } from "@/core/webhooks/dispatcher";
 import { getNextDocumentNumber } from "@/core/sequences/next-number";
 import { emitHook } from "@/core/hooks/registry";
 import {
@@ -25,12 +32,14 @@ import {
   signCheckpointWithPlatform,
 } from "@/core/crypto";
 import { appendAuditLog, GENESIS_HASH } from "@/core/audit/chain";
-import { ensureAllModuleHooksRegistered } from "@/core/hooks/bootstrap";
 import {
   addMoney,
   compareMoney,
+  compareQty,
   mulQtyByRate,
+  mulWeightKgByQuintalRate,
   percentOfMoney,
+  splitGstHalf,
   subMoney,
   subQty,
   toMoneyString,
@@ -38,6 +47,9 @@ import {
 } from "@/lib/decimal";
 import { maskSensitive } from "@/lib/utils";
 import { canonicalJson } from "@/lib/canonical-json";
+import { parseBillingConfig } from "./config";
+
+const uuidSchema = z.string().uuid();
 
 const createPartySchema = z
   .object({
@@ -54,6 +66,7 @@ const createPartySchema = z
     gstin: z.string().max(20).optional().default(""),
     pan: z.string().max(16).optional().default(""),
     creditDays: z.coerce.number().int().min(0).max(365).default(30),
+    customFields: z.record(z.string(), z.unknown()).optional(),
   })
   .strict();
 
@@ -83,6 +96,9 @@ export async function createPartyAction(raw: unknown) {
         )
       : null;
 
+    const customDefs = await getActiveCustomFields(ctx.tenantId, "party", tx);
+    const customFieldsJson = validateCustomFields(customDefs, input.customFields);
+
     await tx.insert(coreParties).values({
       id,
       tenantId: ctx.tenantId,
@@ -98,7 +114,7 @@ export async function createPartyAction(raw: unknown) {
       gstinMasked: input.gstin ? maskSensitive(input.gstin.toUpperCase(), 4) : null,
       panEncrypted,
       creditDays: input.creditDays,
-      customFieldsJson: {},
+      customFieldsJson,
       active: true,
     });
 
@@ -130,10 +146,11 @@ const createCatalogItemSchema = z
     unit: z.string().min(1).max(24).default("PCS"),
     hsnSac: z.string().max(16).optional().default(""),
     taxRate: z.coerce.number().min(0).max(50).default(18),
-    salePrice: z.coerce.number().min(0).default(0),
-    purchasePrice: z.coerce.number().min(0).default(0),
-    mrp: z.coerce.number().min(0).default(0),
+    salePrice: z.coerce.number().min(0).max(100_000_000).default(0),
+    purchasePrice: z.coerce.number().min(0).max(100_000_000).default(0),
+    mrp: z.coerce.number().min(0).max(100_000_000).default(0),
     trackBatches: z.boolean().default(true),
+    customFields: z.record(z.string(), z.unknown()).optional(),
   })
   .strict();
 
@@ -145,26 +162,75 @@ export async function createCatalogItemAction(raw: unknown) {
   });
   const input = createCatalogItemSchema.parse(raw);
   const id = nodeCrypto.randomUUID();
-  await db.insert(coreCatalogItems).values({
-    id,
-    tenantId: ctx.tenantId,
-    sku: input.sku.toUpperCase(),
-    name: input.name,
-    category: input.category || null,
-    unit: input.unit.toUpperCase(),
-    hsnSac: input.hsnSac || null,
-    taxRate: toMoneyString(input.taxRate),
-    salePrice: toMoneyString(input.salePrice),
-    purchasePrice: toMoneyString(input.purchasePrice),
-    mrp: toMoneyString(input.mrp),
-    trackBatches: input.trackBatches,
-    customFieldsJson: {},
-    active: true,
+  await db.transaction(async (tx) => {
+    const customDefs = await getActiveCustomFields(ctx.tenantId, "catalog_item", tx);
+    const customFieldsJson = validateCustomFields(customDefs, input.customFields);
+
+    await tx.insert(coreCatalogItems).values({
+      id,
+      tenantId: ctx.tenantId,
+      sku: input.sku.toUpperCase(),
+      name: input.name,
+      category: input.category || null,
+      unit: input.unit.toUpperCase(),
+      hsnSac: input.hsnSac || null,
+      taxRate: toMoneyString(input.taxRate),
+      salePrice: toMoneyString(input.salePrice),
+      purchasePrice: toMoneyString(input.purchasePrice),
+      mrp: toMoneyString(input.mrp),
+      trackBatches: input.trackBatches,
+      customFieldsJson,
+      active: true,
+    });
+    await appendAuditLog(
+      {
+        tenantId: ctx.tenantId,
+        actorUserId: ctx.userId,
+        actorRole: ctx.tenantRole,
+        action: "catalog.item_created",
+        resourceType: "core_catalog_item",
+        resourceId: id,
+        ipAddress: ctx.ipAddress,
+        userAgent: ctx.userAgent,
+        payload: { sku: input.sku.toUpperCase(), name: input.name },
+      },
+      tx,
+    );
   });
   revalidatePath("/billing");
   revalidatePath("/inventory");
   return { ok: true, id };
 }
+
+const invoiceLineSchema = z
+  .object({
+    itemId: z.string().uuid().optional().nullable(),
+    batchId: z.string().uuid().optional().nullable(),
+    godownId: z.string().uuid().optional().nullable(),
+    description: z.string().min(1).max(240),
+    hsnSac: z.string().max(16).optional().default(""),
+    qty: z.coerce.number().positive().max(1_000_000),
+    unit: z.string().max(24).default("PCS"),
+    rate: z.coerce.number().min(0).max(100_000_000),
+    taxRate: z.coerce.number().min(0).max(50).default(0),
+  })
+  .strict();
+
+const mandiSchema = z
+  .object({
+    commodity: z.string().min(1).max(120),
+    bagsCount: z.coerce.number().int().min(0).max(100_000).default(0),
+    grossWeightKg: z.coerce.number().positive().max(10_000_000),
+    tareWeightKg: z.coerce.number().min(0).max(10_000_000).default(0),
+    ratePerQuintal: z.coerce.number().positive().max(10_000_000),
+    hamaliCharge: z.coerce.number().min(0).max(10_000_000).default(0),
+    tulaiCharge: z.coerce.number().min(0).max(10_000_000).default(0),
+    commissionPct: z.coerce.number().min(0).max(25).default(0),
+  })
+  .strict()
+  .refine((m) => m.grossWeightKg > m.tareWeightKg, {
+    message: "Gross weight must be strictly greater than tare weight.",
+  });
 
 const createInvoiceSchema = z
   .object({
@@ -173,39 +239,13 @@ const createInvoiceSchema = z
     printTemplate: z.enum(["a4_gst_invoice", "thermal_80mm", "a5_bilingual_patti", "lr_3copy_bilty"]).default("a4_gst_invoice"),
     isInterState: z.boolean().default(false),
     notes: z.string().max(500).optional().default(""),
-    finalizeNow: z.boolean().default(true),
-    lines: z
-      .array(
-        z.object({
-          itemId: z.string().uuid().optional().nullable(),
-          batchId: z.string().uuid().optional().nullable(),
-          godownId: z.string().uuid().optional().nullable(),
-          description: z.string().min(1).max(240),
-          hsnSac: z.string().max(16).optional().default(""),
-          qty: z.coerce.number().positive(),
-          unit: z.string().max(24).default("PCS"),
-          rate: z.coerce.number().min(0),
-          taxRate: z.coerce.number().min(0).max(50).default(0),
-        }),
-      )
-      .min(1),
-    mandi: z
-      .object({
-        commodity: z.string().min(1).max(120),
-        bagsCount: z.coerce.number().int().min(0).default(0),
-        grossWeightKg: z.coerce.number().positive(),
-        tareWeightKg: z.coerce.number().min(0).default(0),
-        ratePerQuintal: z.coerce.number().positive(),
-        hamaliCharge: z.coerce.number().min(0).default(0),
-        tulaiCharge: z.coerce.number().min(0).default(0),
-        commissionPct: z.coerce.number().min(0).max(25).default(0),
-      })
-      .optional(),
+    finalizeNow: z.boolean().default(false),
+    lines: z.array(invoiceLineSchema).min(1).max(200),
+    mandi: mandiSchema.optional(),
   })
   .strict();
 
 export async function createInvoiceAction(raw: unknown) {
-  ensureAllModuleHooksRegistered();
   const ctx = await requireActionContext({
     moduleKey: "billing",
     permission: "write",
@@ -214,93 +254,154 @@ export async function createInvoiceAction(raw: unknown) {
   });
   const input = createInvoiceSchema.parse(raw);
 
+  // Enforce strict RBAC: roles without `finalize` cannot bypass via `finalizeNow: true`
+  if (input.finalizeNow && !hasRolePermission(ctx.tenantRole, "finalize")) {
+    throw new Error(
+      `Role "${ctx.tenantRole}" lacks permission to finalize invoices. Save as draft instead.`,
+    );
+  }
+
   const result = await db.transaction(async (tx) => {
+    // Enforce monthly invoice quota from tenant_quotas
+    const [quota] = await tx
+      .select({ maxMonthlyInvoices: tenantQuotas.maxMonthlyInvoices })
+      .from(tenantQuotas)
+      .where(eq(tenantQuotas.tenantId, ctx.tenantId))
+      .limit(1);
+    const monthStart = new Date();
+    monthStart.setUTCDate(1);
+    monthStart.setUTCHours(0, 0, 0, 0);
+    const [monthCount] = await tx
+      .select({ value: count() })
+      .from(modBillingInvoices)
+      .where(
+        and(
+          eq(modBillingInvoices.tenantId, ctx.tenantId),
+          gte(modBillingInvoices.createdAt, monthStart),
+        ),
+      );
+    const maxMonthly = quota?.maxMonthlyInvoices ?? 2000;
+    if (Number(monthCount?.value ?? 0) >= maxMonthly) {
+      throw new Error(`Monthly invoice limit (${maxMonthly}) reached for this workspace.`);
+    }
+
     const [profile] = await tx
       .select()
       .from(tenantProfiles)
       .where(eq(tenantProfiles.tenantId, ctx.tenantId))
       .limit(1);
 
+    const [billingMod] = await tx
+      .select({ configJson: tenantModules.configJson })
+      .from(tenantModules)
+      .where(and(eq(tenantModules.tenantId, ctx.tenantId), eq(tenantModules.moduleKey, "billing")))
+      .limit(1);
+    const billingCfg = parseBillingConfig(billingMod?.configJson);
+
+    if (input.mandi && !billingCfg.enableMandiPatti) {
+      throw new Error("Mandi Patti sub-mode is disabled for this tenant.");
+    }
+    if (input.printTemplate === "thermal_80mm" && !billingCfg.enableThermal80mm) {
+      throw new Error("80mm thermal receipts are disabled for this tenant.");
+    }
+
     const [party] = await tx
       .select()
       .from(coreParties)
       .where(and(eq(coreParties.id, input.partyId), eq(coreParties.tenantId, ctx.tenantId)))
       .limit(1);
-
     if (!party) throw new Error("Party not found in current tenant.");
+
+    // Cross-tenant FK verification for every referenced item/batch/godown
+    for (const l of input.lines) {
+      if (l.itemId) {
+        const [item] = await tx
+          .select({ id: coreCatalogItems.id })
+          .from(coreCatalogItems)
+          .where(and(eq(coreCatalogItems.id, l.itemId), eq(coreCatalogItems.tenantId, ctx.tenantId)))
+          .limit(1);
+        if (!item) throw new Error("Referenced catalog item does not belong to this tenant.");
+      }
+      if (l.godownId) {
+        const [g] = await tx
+          .select({ id: modInventoryGodowns.id })
+          .from(modInventoryGodowns)
+          .where(and(eq(modInventoryGodowns.id, l.godownId), eq(modInventoryGodowns.tenantId, ctx.tenantId)))
+          .limit(1);
+        if (!g) throw new Error("Referenced godown does not belong to this tenant.");
+      }
+      if (l.batchId) {
+        const [b] = await tx
+          .select({ id: modInventoryBatches.id, itemId: modInventoryBatches.itemId })
+          .from(modInventoryBatches)
+          .where(and(eq(modInventoryBatches.id, l.batchId), eq(modInventoryBatches.tenantId, ctx.tenantId)))
+          .limit(1);
+        if (!b) throw new Error("Referenced batch does not belong to this tenant.");
+        if (l.itemId && b.itemId !== l.itemId) {
+          throw new Error("Selected batch does not match the line item.");
+        }
+      }
+    }
 
     const taxMode = profile?.taxMode ?? "GST";
     const seriesKey = input.invoiceType === "PATTI" ? "PATTI" : "INVOICE";
     const invoiceNumber = await getNextDocumentNumber(ctx.tenantId, seriesKey, tx);
     const invoiceId = nodeCrypto.randomUUID();
     const issueDate = new Date();
-    const dueDate = new Date(issueDate.getTime() + (party.creditDays || 30) * 86_400_000);
+    const creditDays = party.creditDays ?? billingCfg.defaultDueDays ?? 30;
+    const dueDate = new Date(issueDate.getTime() + creditDays * 86_400_000);
+    const useInterState = Boolean(input.isInterState && billingCfg.enableInterStateIgst);
 
     let subtotal = "0.00";
+    let discountTotal = "0.00";
     let cgstTotal = "0.00";
     let sgstTotal = "0.00";
     let igstTotal = "0.00";
-
-    const computedLines = input.lines.map((l, idx) => {
-      const qtyStr = toQtyString(l.qty);
-      const rateStr = toMoneyString(l.rate);
-      const base = mulQtyByRate(qtyStr, rateStr);
-      const effectiveTaxRate = taxMode === "GST" ? l.taxRate : 0;
-      let cgst = "0.00";
-      let sgst = "0.00";
-      let igst = "0.00";
-      if (effectiveTaxRate > 0) {
-        if (input.isInterState) {
-          igst = percentOfMoney(base, effectiveTaxRate);
-        } else {
-          const half = effectiveTaxRate / 2;
-          cgst = percentOfMoney(base, half);
-          sgst = percentOfMoney(base, half);
-        }
-      }
-      const lineTotal = addMoney(addMoney(base, cgst), addMoney(sgst, igst));
-      subtotal = addMoney(subtotal, base);
-      cgstTotal = addMoney(cgstTotal, cgst);
-      sgstTotal = addMoney(sgstTotal, sgst);
-      igstTotal = addMoney(igstTotal, igst);
-
-      return {
-        id: nodeCrypto.randomUUID(),
-        tenantId: ctx.tenantId,
-        invoiceId,
-        itemId: l.itemId ?? null,
-        batchId: l.batchId ?? null,
-        godownId: l.godownId ?? null,
-        description: l.description,
-        hsnSac: l.hsnSac || null,
-        qty: qtyStr,
-        unit: l.unit,
-        rate: rateStr,
-        discountAmount: "0.00",
-        taxRate: toMoneyString(effectiveTaxRate),
-        cgstAmount: cgst,
-        sgstAmount: sgst,
-        igstAmount: igst,
-        lineTotal,
-        sortOrder: idx,
-      };
-    });
-
-    let grandTotal = addMoney(addMoney(subtotal, cgstTotal), addMoney(sgstTotal, igstTotal));
+    let grandTotal = "0.00";
+    let computedLines: Array<typeof modBillingInvoiceLines.$inferInsert> = [];
     let mandiRow: typeof modBillingMandiSettlements.$inferInsert | null = null;
 
     if (input.mandi) {
+      // Exact BigInt Mandi Patti computation — zero phantom lines, zero bogus GST!
       const netWeightKg = subQty(input.mandi.grossWeightKg, input.mandi.tareWeightKg);
-      const quintals = Number(netWeightKg) / 100;
-      const grossValue = mulQtyByRate(toQtyString(quintals), toMoneyString(input.mandi.ratePerQuintal));
+      if (compareQty(netWeightKg, "0.0000") <= 0) {
+        throw new Error("Net weight must be greater than zero.");
+      }
+      const grossValue = mulWeightKgByQuintalRate(netWeightKg, input.mandi.ratePerQuintal);
       const commissionAmount = percentOfMoney(grossValue, input.mandi.commissionPct);
       const deductions = addMoney(
         addMoney(input.mandi.hamaliCharge, input.mandi.tulaiCharge),
         commissionAmount,
       );
       const netPayable = subMoney(grossValue, deductions);
+      if (compareMoney(netPayable, "0.00") < 0) {
+        throw new Error("Mandi deductions exceed gross commodity value.");
+      }
       subtotal = grossValue;
+      discountTotal = deductions;
       grandTotal = netPayable;
+      computedLines = [
+        {
+          id: nodeCrypto.randomUUID(),
+          tenantId: ctx.tenantId,
+          invoiceId,
+          itemId: null,
+          batchId: null,
+          godownId: null,
+          description: `${input.mandi.commodity} (Net ${netWeightKg} kg @ ₹${toMoneyString(input.mandi.ratePerQuintal)}/qtl)`,
+          hsnSac: null,
+          qty: netWeightKg,
+          unit: "KG",
+          rate: toMoneyString(input.mandi.ratePerQuintal),
+          discountAmount: deductions,
+          taxRate: "0.00",
+          cgstAmount: "0.00",
+          sgstAmount: "0.00",
+          igstAmount: "0.00",
+          lineTotal: netPayable,
+          sortOrder: 0,
+        },
+      ];
       mandiRow = {
         id: nodeCrypto.randomUUID(),
         tenantId: ctx.tenantId,
@@ -319,6 +420,53 @@ export async function createInvoiceAction(raw: unknown) {
         commissionAmount,
         netPayable,
       };
+    } else {
+      computedLines = input.lines.map((l, idx) => {
+        const qtyStr = toQtyString(l.qty);
+        const rateStr = toMoneyString(l.rate);
+        const base = mulQtyByRate(qtyStr, rateStr);
+        const effectiveTaxRate = taxMode === "GST" ? l.taxRate : 0;
+        let cgst = "0.00";
+        let sgst = "0.00";
+        let igst = "0.00";
+        if (effectiveTaxRate > 0) {
+          const totalTax = percentOfMoney(base, effectiveTaxRate);
+          if (useInterState) {
+            igst = totalTax;
+          } else {
+            const split = splitGstHalf(totalTax);
+            cgst = split.cgst;
+            sgst = split.sgst;
+          }
+        }
+        const lineTotal = addMoney(addMoney(base, cgst), addMoney(sgst, igst));
+        subtotal = addMoney(subtotal, base);
+        cgstTotal = addMoney(cgstTotal, cgst);
+        sgstTotal = addMoney(sgstTotal, sgst);
+        igstTotal = addMoney(igstTotal, igst);
+
+        return {
+          id: nodeCrypto.randomUUID(),
+          tenantId: ctx.tenantId,
+          invoiceId,
+          itemId: l.itemId ?? null,
+          batchId: l.batchId ?? null,
+          godownId: l.godownId ?? null,
+          description: l.description,
+          hsnSac: l.hsnSac || null,
+          qty: qtyStr,
+          unit: l.unit,
+          rate: rateStr,
+          discountAmount: "0.00",
+          taxRate: toMoneyString(effectiveTaxRate),
+          cgstAmount: cgst,
+          sgstAmount: sgst,
+          igstAmount: igst,
+          lineTotal,
+          sortOrder: idx,
+        };
+      });
+      grandTotal = addMoney(addMoney(subtotal, cgstTotal), addMoney(sgstTotal, igstTotal));
     }
 
     await tx.insert(modBillingInvoices).values({
@@ -329,11 +477,11 @@ export async function createInvoiceAction(raw: unknown) {
       partyId: party.id,
       issueDate,
       dueDate,
-      taxMode,
+      taxMode: input.mandi ? "NON_GST" : taxMode,
       placeOfSupplyStateCode: party.stateCode ?? profile?.stateCode ?? "27",
-      isInterState: input.isInterState ? 1 : 0,
+      isInterState: useInterState ? 1 : 0,
       subtotal,
-      discountTotal: "0.00",
+      discountTotal,
       cgstTotal,
       sgstTotal,
       igstTotal,
@@ -350,6 +498,21 @@ export async function createInvoiceAction(raw: unknown) {
     await tx.insert(modBillingInvoiceLines).values(computedLines);
     if (mandiRow) await tx.insert(modBillingMandiSettlements).values(mandiRow);
 
+    await appendAuditLog(
+      {
+        tenantId: ctx.tenantId,
+        actorUserId: ctx.userId,
+        actorRole: ctx.tenantRole,
+        action: "invoice.created",
+        resourceType: "mod_billing_invoice",
+        resourceId: invoiceId,
+        ipAddress: ctx.ipAddress,
+        userAgent: ctx.userAgent,
+        payload: { invoiceNumber, invoiceType: input.invoiceType, grandTotal },
+      },
+      tx,
+    );
+
     let docSignatureId: string | null = null;
     if (input.finalizeNow) {
       docSignatureId = await finalizeInvoiceInsideTx(
@@ -358,6 +521,8 @@ export async function createInvoiceAction(raw: unknown) {
           invoiceId,
           issuerName: profile?.legalName ?? "OBAF Tenant",
           recipientName: party.name,
+          autoDeductInventory: billingCfg.autoDeductInventoryOnFinalize,
+          autoSignPqcQr: billingCfg.autoSignPqcQr,
           actorUserId: ctx.userId,
           actorRole: ctx.tenantRole,
           ipAddress: ctx.ipAddress,
@@ -369,6 +534,19 @@ export async function createInvoiceAction(raw: unknown) {
 
     return { ok: true, invoiceId, invoiceNumber, grandTotal, docSignatureId };
   });
+
+  if (result.docSignatureId) {
+    await dispatchTenantWebhooks({
+      tenantId: ctx.tenantId,
+      eventType: "invoice.finalized",
+      payload: {
+        invoiceId: result.invoiceId,
+        invoiceNumber: result.invoiceNumber,
+        grandTotal: result.grandTotal,
+        docSignatureId: result.docSignatureId,
+      },
+    }).catch(() => {});
+  }
 
   revalidatePath("/billing");
   revalidatePath("/inventory");
@@ -382,13 +560,15 @@ async function finalizeInvoiceInsideTx(
     invoiceId: string;
     issuerName: string;
     recipientName: string;
+    autoDeductInventory: boolean;
+    autoSignPqcQr: boolean;
     actorUserId: string;
     actorRole: string;
     ipAddress: string | null;
     userAgent: string | null;
   },
   tx: Parameters<Parameters<typeof db.transaction>[0]>[0],
-): Promise<string> {
+): Promise<string | null> {
   const [inv] = await tx
     .select()
     .from(modBillingInvoices)
@@ -406,42 +586,55 @@ async function finalizeInvoiceInsideTx(
     .from(modBillingInvoiceLines)
     .where(and(eq(modBillingInvoiceLines.invoiceId, inv.id), eq(modBillingInvoiceLines.tenantId, params.tenantId)));
 
-  // 1. Atomic transactional hook bus: if `inventory` is enabled for this tenant,
-  //    stock batch deduction executes inside THIS exact InnoDB transaction!
-  await emitHook(
-    "invoice.finalized",
-    {
-      tenantId: params.tenantId,
-      invoiceId: inv.id,
-      invoiceNumber: inv.invoiceNumber,
-      partyId: inv.partyId,
-      grandTotal: inv.grandTotal,
-      lines: lines.map((l) => ({
-        itemId: l.itemId,
-        batchId: l.batchId,
-        godownId: l.godownId,
-        qty: l.qty,
-        description: l.description,
-      })),
-      actorUserId: params.actorUserId,
-    },
-    tx,
-  );
+  // 1. Atomic transactional hook bus: respect tenant policy `autoDeductInventoryOnFinalize`
+  if (params.autoDeductInventory) {
+    await emitHook(
+      "invoice.finalized",
+      {
+        tenantId: params.tenantId,
+        invoiceId: inv.id,
+        invoiceNumber: inv.invoiceNumber,
+        partyId: inv.partyId,
+        grandTotal: inv.grandTotal,
+        lines: lines.map((l) => ({
+          itemId: l.itemId,
+          batchId: l.batchId,
+          godownId: l.godownId,
+          qty: l.qty,
+          description: l.description,
+        })),
+        actorUserId: params.actorUserId,
+      },
+      tx,
+    );
+  }
 
-  // 2. Append SHA3-256 hash-chained ledger entry
+  // 2. Lock parent party row before reading last ledger entry (eliminates createdAt tie/race!)
+  await tx
+    .select({ id: coreParties.id })
+    .from(coreParties)
+    .where(and(eq(coreParties.id, inv.partyId), eq(coreParties.tenantId, params.tenantId)))
+    .limit(1)
+    .for("update");
+
   const [lastLedger] = await tx
     .select({ entryHash: coreLedgerEntries.entryHash, balanceAfter: coreLedgerEntries.balanceAfter })
     .from(coreLedgerEntries)
     .where(and(eq(coreLedgerEntries.tenantId, params.tenantId), eq(coreLedgerEntries.partyId, inv.partyId)))
-    .orderBy(desc(coreLedgerEntries.createdAt))
-    .limit(1)
-    .for("update");
+    .orderBy(desc(coreLedgerEntries.createdAt), desc(coreLedgerEntries.id))
+    .limit(1);
 
   const prevHash = lastLedger?.entryHash ?? GENESIS_HASH;
   const newBalance = addMoney(lastLedger?.balanceAfter ?? "0.00", inv.grandTotal);
-  const now = new Date();
+  const now = new Date(Math.floor(Date.now()));
   const ledgerHash = sha3Hex(
-    `${prevHash}||${params.tenantId}||${canonicalJson({ refNumber: inv.invoiceNumber, debit: inv.grandTotal, partyId: inv.partyId })}||${now.toISOString()}`,
+    `${prevHash}||${params.tenantId}||${canonicalJson({
+      credit: "0.00",
+      debit: inv.grandTotal,
+      entryType: "INVOICE",
+      partyId: inv.partyId,
+      refNumber: inv.invoiceNumber,
+    })}||${now.toISOString()}`,
   );
 
   await tx.insert(coreLedgerEntries).values({
@@ -460,40 +653,46 @@ async function finalizeInvoiceInsideTx(
     prevHash,
     entryHash: ledgerHash,
     createdBy: params.actorUserId,
+    createdAt: now,
   });
 
-  // 3. Sign document verification record with Hybrid Ed25519 + ML-DSA-65 + SLH-DSA anchor
-  const docId = `DOC-${nodeCrypto.randomBytes(8).toString("hex").toUpperCase()}`;
-  const sigPayload = {
-    currency: "INR",
-    docId,
-    docType: inv.invoiceType,
-    issuerName: params.issuerName,
-    recipientName: params.recipientName,
-    refId: inv.id,
-    refNumber: inv.invoiceNumber,
-    tenantId: params.tenantId,
-    totalAmount: inv.grandTotal,
-  };
-  const { payloadHash, signatureHybrid, anchorSlh } = signCheckpointWithPlatform(sigPayload);
+  // 3. Sign full document snapshot + issuedAt with Hybrid Ed25519 + ML-DSA-65 + SLH-DSA anchor
+  let docId: string | null = null;
+  if (params.autoSignPqcQr) {
+    docId = `DOC-${nodeCrypto.randomBytes(8).toString("hex").toUpperCase()}`;
+    const issuedAtIso = now.toISOString();
+    const sigPayload = {
+      currency: "INR",
+      docId,
+      docType: inv.invoiceType,
+      issuedAt: issuedAtIso,
+      issuerName: params.issuerName,
+      recipientName: params.recipientName,
+      refId: inv.id,
+      refNumber: inv.invoiceNumber,
+      tenantId: params.tenantId,
+      totalAmount: inv.grandTotal,
+    };
+    const { payloadHash, signatureHybrid, anchorSlh } = signCheckpointWithPlatform(sigPayload);
 
-  await tx.insert(coreDocumentSignatures).values({
-    id: nodeCrypto.randomUUID(),
-    tenantId: params.tenantId,
-    docId,
-    docType: inv.invoiceType,
-    refNumber: inv.invoiceNumber,
-    refId: inv.id,
-    issuerName: params.issuerName,
-    recipientName: params.recipientName,
-    totalAmount: inv.grandTotal,
-    currency: "INR",
-    issuedAt: now,
-    canonicalPayloadHash: payloadHash,
-    signatureHybridJson: signatureHybrid as unknown as Record<string, unknown>,
-    anchorSlhJson: anchorSlh as unknown as Record<string, unknown>,
-    keyId: signatureHybrid.kid,
-  });
+    await tx.insert(coreDocumentSignatures).values({
+      id: nodeCrypto.randomUUID(),
+      tenantId: params.tenantId,
+      docId,
+      docType: inv.invoiceType,
+      refNumber: inv.invoiceNumber,
+      refId: inv.id,
+      issuerName: params.issuerName,
+      recipientName: params.recipientName,
+      totalAmount: inv.grandTotal,
+      currency: "INR",
+      issuedAt: now,
+      canonicalPayloadHash: payloadHash,
+      signatureHybridJson: signatureHybrid as unknown as Record<string, unknown>,
+      anchorSlhJson: anchorSlh as unknown as Record<string, unknown>,
+      keyId: signatureHybrid.kid,
+    });
+  }
 
   await tx
     .update(modBillingInvoices)
@@ -523,13 +722,13 @@ async function finalizeInvoiceInsideTx(
   return docId;
 }
 
-export async function finalizeInvoiceAction(invoiceId: string) {
-  ensureAllModuleHooksRegistered();
+export async function finalizeInvoiceAction(rawInvoiceId: string) {
   const ctx = await requireActionContext({
     moduleKey: "billing",
     permission: "finalize",
     rateLimitBucket: "invoice:finalize",
   });
+  const invoiceId = uuidSchema.parse(rawInvoiceId);
 
   const docId = await db.transaction(async (tx) => {
     const [inv] = await tx
@@ -538,6 +737,14 @@ export async function finalizeInvoiceAction(invoiceId: string) {
       .where(and(eq(modBillingInvoices.id, invoiceId), eq(modBillingInvoices.tenantId, ctx.tenantId)))
       .limit(1);
     if (!inv) throw new Error("Invoice not found.");
+
+    const [billingMod] = await tx
+      .select({ configJson: tenantModules.configJson })
+      .from(tenantModules)
+      .where(and(eq(tenantModules.tenantId, ctx.tenantId), eq(tenantModules.moduleKey, "billing")))
+      .limit(1);
+    const billingCfg = parseBillingConfig(billingMod?.configJson);
+
     const [profile] = await tx
       .select({ legalName: tenantProfiles.legalName })
       .from(tenantProfiles)
@@ -546,7 +753,7 @@ export async function finalizeInvoiceAction(invoiceId: string) {
     const [party] = await tx
       .select({ name: coreParties.name })
       .from(coreParties)
-      .where(eq(coreParties.id, inv.partyId))
+      .where(and(eq(coreParties.id, inv.partyId), eq(coreParties.tenantId, ctx.tenantId)))
       .limit(1);
 
     return finalizeInvoiceInsideTx(
@@ -555,6 +762,8 @@ export async function finalizeInvoiceAction(invoiceId: string) {
         invoiceId,
         issuerName: profile?.legalName ?? "OBAF Tenant",
         recipientName: party?.name ?? "Customer",
+        autoDeductInventory: billingCfg.autoDeductInventoryOnFinalize,
+        autoSignPqcQr: billingCfg.autoSignPqcQr,
         actorUserId: ctx.userId,
         actorRole: ctx.tenantRole,
         ipAddress: ctx.ipAddress,
@@ -564,6 +773,15 @@ export async function finalizeInvoiceAction(invoiceId: string) {
     );
   });
 
+  await dispatchTenantWebhooks({
+    tenantId: ctx.tenantId,
+    eventType: "invoice.finalized",
+    payload: {
+      invoiceId,
+      docSignatureId: docId,
+    },
+  }).catch(() => {});
+
   revalidatePath("/billing");
   revalidatePath("/inventory");
   return { ok: true, docSignatureId: docId };
@@ -572,7 +790,7 @@ export async function finalizeInvoiceAction(invoiceId: string) {
 const recordPaymentSchema = z
   .object({
     invoiceId: z.string().uuid(),
-    amount: z.coerce.number().positive(),
+    amount: z.coerce.number().positive().max(100_000_000),
     mode: z.enum(["CASH", "UPI", "NEFT", "RTGS", "CHEQUE", "CARD"]).default("UPI"),
     referenceNo: z.string().max(120).optional().default(""),
     notes: z.string().max(400).optional().default(""),
@@ -580,7 +798,6 @@ const recordPaymentSchema = z
   .strict();
 
 export async function recordPaymentAction(raw: unknown) {
-  ensureAllModuleHooksRegistered();
   const ctx = await requireActionContext({
     moduleKey: "billing",
     permission: "write",
@@ -597,6 +814,11 @@ export async function recordPaymentAction(raw: unknown) {
       .for("update");
     if (!inv) throw new Error("Invoice not found.");
 
+    // Enforce state machine: never allow payment against DRAFT, CANCELLED, or already PAID invoices!
+    if (inv.status === "DRAFT" || inv.status === "CANCELLED" || inv.status === "PAID") {
+      throw new Error(`Cannot record payment against a ${inv.status} invoice.`);
+    }
+
     const amt = toMoneyString(input.amount);
     const newPaid = addMoney(inv.paidAmount, amt);
     if (compareMoney(newPaid, inv.grandTotal) > 0) {
@@ -605,7 +827,7 @@ export async function recordPaymentAction(raw: unknown) {
 
     const paymentNumber = await getNextDocumentNumber(ctx.tenantId, "PAYMENT", tx);
     const paymentId = nodeCrypto.randomUUID();
-    const now = new Date();
+    const now = new Date(Math.floor(Date.now()));
 
     await tx.insert(modBillingPayments).values({
       id: paymentId,
@@ -627,16 +849,32 @@ export async function recordPaymentAction(raw: unknown) {
       .set({ paidAmount: newPaid, status: newStatus, updatedAt: now })
       .where(eq(modBillingInvoices.id, inv.id));
 
+    await tx
+      .select({ id: coreParties.id })
+      .from(coreParties)
+      .where(and(eq(coreParties.id, inv.partyId), eq(coreParties.tenantId, ctx.tenantId)))
+      .limit(1)
+      .for("update");
+
     const [lastLedger] = await tx
       .select({ entryHash: coreLedgerEntries.entryHash, balanceAfter: coreLedgerEntries.balanceAfter })
       .from(coreLedgerEntries)
       .where(and(eq(coreLedgerEntries.tenantId, ctx.tenantId), eq(coreLedgerEntries.partyId, inv.partyId)))
-      .orderBy(desc(coreLedgerEntries.createdAt))
-      .limit(1)
-      .for("update");
+      .orderBy(desc(coreLedgerEntries.createdAt), desc(coreLedgerEntries.id))
+      .limit(1);
 
     const prevHash = lastLedger?.entryHash ?? GENESIS_HASH;
     const balanceAfter = subMoney(lastLedger?.balanceAfter ?? "0.00", amt);
+    const ledgerHash = sha3Hex(
+      `${prevHash}||${ctx.tenantId}||${canonicalJson({
+        credit: amt,
+        debit: "0.00",
+        entryType: "PAYMENT",
+        partyId: inv.partyId,
+        refNumber: paymentNumber,
+      })}||${now.toISOString()}`,
+    );
+
     await tx.insert(coreLedgerEntries).values({
       id: nodeCrypto.randomUUID(),
       tenantId: ctx.tenantId,
@@ -651,8 +889,9 @@ export async function recordPaymentAction(raw: unknown) {
       entryDate: now,
       notes: `${input.mode} payment against ${inv.invoiceNumber}`,
       prevHash,
-      entryHash: sha3Hex(`${prevHash}||${ctx.tenantId}||${paymentNumber}||${amt}||${now.toISOString()}`),
+      entryHash: ledgerHash,
       createdBy: ctx.userId,
+      createdAt: now,
     });
 
     await emitHook(
@@ -677,6 +916,8 @@ export async function recordPaymentAction(raw: unknown) {
         action: "payment.recorded",
         resourceType: "mod_billing_payment",
         resourceId: paymentId,
+        ipAddress: ctx.ipAddress,
+        userAgent: ctx.userAgent,
         payload: { paymentNumber, invoiceNumber: inv.invoiceNumber, amount: amt, mode: input.mode },
       },
       tx,
@@ -684,6 +925,19 @@ export async function recordPaymentAction(raw: unknown) {
 
     return { ok: true, paymentId, paymentNumber, newStatus };
   });
+
+  await dispatchTenantWebhooks({
+    tenantId: ctx.tenantId,
+    eventType: "payment.recorded",
+    payload: {
+      paymentId: res.paymentId,
+      paymentNumber: res.paymentNumber,
+      invoiceId: input.invoiceId,
+      amount: toMoneyString(input.amount),
+      mode: input.mode,
+      newStatus: res.newStatus,
+    },
+  }).catch(() => {});
 
   revalidatePath("/billing");
   revalidatePath("/recovery");

@@ -16,6 +16,7 @@ import {
 import { requireActionContext } from "@/core/security/guard";
 import { getNextDocumentNumber } from "@/core/sequences/next-number";
 import { emitHook } from "@/core/hooks/registry";
+import { dispatchTenantWebhooks } from "@/core/webhooks/dispatcher";
 import { appendAuditLog } from "@/core/audit/chain";
 import {
   formatScaled,
@@ -27,14 +28,17 @@ import {
 } from "@/lib/decimal";
 import { parseBookingUnitsConfig } from "./config";
 
+const uuidSchema = z.string().uuid();
+
 const createGroupSchema = z
   .object({
     name: z.string().min(2).max(140),
     groupType: z.enum(["STUDY_ROOM", "PG_FLOOR", "PLOT_LAYOUT"]),
     unitCount: z.coerce.number().int().min(1).max(120).default(12),
     prefix: z.string().min(1).max(8).default("S"),
-    monthlyRent: z.coerce.number().min(0).default(800),
-    basePrice: z.coerce.number().min(0).default(0),
+    monthlyRent: z.coerce.number().min(0).max(10_000_000).default(800),
+    basePrice: z.coerce.number().min(0).max(100_000_000).default(0),
+    areaSqft: z.coerce.number().min(0).max(1_000_000).default(1200),
   })
   .strict();
 
@@ -82,7 +86,7 @@ export async function createUnitGroupAction(raw: unknown) {
         code,
         label: `${unitType} ${i + 1}`,
         unitType,
-        areaSqft: input.groupType === "PLOT_LAYOUT" ? "1200.0000" : "0.0000",
+        areaSqft: input.groupType === "PLOT_LAYOUT" ? toQtyString(input.areaSqft) : "0.0000",
         monthlyRent: toMoneyString(input.monthlyRent),
         basePrice: toMoneyString(input.basePrice),
         status: "AVAILABLE",
@@ -95,6 +99,21 @@ export async function createUnitGroupAction(raw: unknown) {
       });
     }
     await tx.insert(modUnitsItems).values(items);
+
+    await appendAuditLog(
+      {
+        tenantId: ctx.tenantId,
+        actorUserId: ctx.userId,
+        actorRole: ctx.tenantRole,
+        action: "units.group_created",
+        resourceType: "mod_units_group",
+        resourceId: groupId,
+        ipAddress: ctx.ipAddress,
+        userAgent: ctx.userAgent,
+        payload: { name: input.name, groupType: input.groupType, unitCount: input.unitCount },
+      },
+      tx,
+    );
   });
 
   revalidatePath("/units");
@@ -107,17 +126,13 @@ const bookUnitSchema = z
     partyId: z.string().uuid(),
     bookingType: z.enum(["SHIFT_SEAT", "BED_STAY", "PLOT_HOLD", "PLOT_SALE"]),
     shiftName: z.string().max(48).optional().default(""),
-    amount: z.coerce.number().min(0).default(0),
-    depositAmount: z.coerce.number().min(0).default(0),
+    amount: z.coerce.number().min(0).max(100_000_000).default(0),
+    depositAmount: z.coerce.number().min(0).max(100_000_000).default(0),
     confirmImmediately: z.boolean().default(false),
     notes: z.string().max(400).optional().default(""),
   })
   .strict();
 
-/**
- * Core zero-double-booking transaction helper using InnoDB `SELECT ... FOR UPDATE`.
- * Exported cleanly for integration concurrency race testing against MariaDB & MySQL.
- */
 export async function reserveUnitAtomically(params: {
   tenantId: string;
   unitId: string;
@@ -130,8 +145,18 @@ export async function reserveUnitAtomically(params: {
   notes?: string;
   actorUserId: string | null;
   actorRole?: string | null;
+  ipAddress?: string | null;
+  userAgent?: string | null;
 }) {
   return db.transaction(async (tx) => {
+    // Verify partyId belongs strictly to params.tenantId
+    const [party] = await tx
+      .select({ id: coreParties.id })
+      .from(coreParties)
+      .where(and(eq(coreParties.id, params.partyId), eq(coreParties.tenantId, params.tenantId)))
+      .limit(1);
+    if (!party) throw new Error("Party not found in current tenant.");
+
     const [unit] = await tx
       .select()
       .from(modUnitsItems)
@@ -141,7 +166,6 @@ export async function reserveUnitAtomically(params: {
 
     if (!unit) throw new Error("Unit not found.");
 
-    // Check if an existing hold expired
     if (unit.status === "HELD") {
       const activeHolds = await tx
         .select()
@@ -182,6 +206,10 @@ export async function reserveUnitAtomically(params: {
       )
       .limit(1);
     const cfg = parseBookingUnitsConfig(modRow?.configJson);
+
+    if (params.bookingType === "SHIFT_SEAT" && !cfg.enableShiftBookings) {
+      throw new Error("Shift seat bookings are disabled for this tenant.");
+    }
 
     const bookingNumber = await getNextDocumentNumber(params.tenantId, "BOOKING", tx);
     const bookingId = nodeCrypto.randomUUID();
@@ -243,6 +271,8 @@ export async function reserveUnitAtomically(params: {
         action: params.confirmImmediately ? "booking.confirmed" : "booking.held",
         resourceType: "mod_units_booking",
         resourceId: bookingId,
+        ipAddress: params.ipAddress ?? null,
+        userAgent: params.userAgent ?? null,
         payload: { bookingNumber, unitCode: unit.code, nextUnitStatus },
       },
       tx,
@@ -272,18 +302,36 @@ export async function bookUnitAction(raw: unknown) {
     notes: input.notes,
     actorUserId: ctx.userId,
     actorRole: ctx.tenantRole,
+    ipAddress: ctx.ipAddress,
+    userAgent: ctx.userAgent,
   });
+
+  if (input.confirmImmediately) {
+    await dispatchTenantWebhooks({
+      tenantId: ctx.tenantId,
+      eventType: "booking.confirmed",
+      payload: {
+        bookingId: res.bookingId,
+        bookingNumber: res.bookingNumber,
+        unitId: input.unitId,
+        partyId: input.partyId,
+        amount: toMoneyString(input.amount),
+      },
+    }).catch(() => {});
+  }
 
   revalidatePath("/units");
   return res;
 }
 
-export async function releaseUnitHoldAction(bookingId: string) {
+export async function releaseUnitHoldAction(rawBookingId: string) {
   const ctx = await requireActionContext({
     moduleKey: "booking_units",
     permission: "write",
     rateLimitBucket: "units:release",
   });
+  const bookingId = uuidSchema.parse(rawBookingId);
+
   await db.transaction(async (tx) => {
     const [bkg] = await tx
       .select()
@@ -292,6 +340,10 @@ export async function releaseUnitHoldAction(bookingId: string) {
       .limit(1)
       .for("update");
     if (!bkg) throw new Error("Booking not found.");
+    // Only HELD bookings can be released via hold-release (never CONFIRMED/SOLD plots!)
+    if (bkg.status !== "HELD") {
+      throw new Error(`Cannot release booking in status "${bkg.status}". Only HELD bookings may be released.`);
+    }
     await tx
       .update(modUnitsBookings)
       .set({ status: "RELEASED", updatedAt: new Date() })
@@ -299,7 +351,22 @@ export async function releaseUnitHoldAction(bookingId: string) {
     await tx
       .update(modUnitsItems)
       .set({ status: "AVAILABLE", updatedAt: new Date() })
-      .where(eq(modUnitsItems.id, bkg.unitId));
+      .where(and(eq(modUnitsItems.id, bkg.unitId), eq(modUnitsItems.tenantId, ctx.tenantId)));
+
+    await appendAuditLog(
+      {
+        tenantId: ctx.tenantId,
+        actorUserId: ctx.userId,
+        actorRole: ctx.tenantRole,
+        action: "booking.hold_released",
+        resourceType: "mod_units_booking",
+        resourceId: bkg.id,
+        ipAddress: ctx.ipAddress,
+        userAgent: ctx.userAgent,
+        payload: { bookingNumber: bkg.bookingNumber },
+      },
+      tx,
+    );
   });
   revalidatePath("/units");
   return { ok: true };
@@ -309,9 +376,9 @@ const meterSchema = z
   .object({
     groupId: z.string().uuid(),
     meterCode: z.string().min(1).max(48),
-    previousReading: z.coerce.number().min(0),
-    currentReading: z.coerce.number().min(0),
-    ratePerUnit: z.coerce.number().positive(),
+    previousReading: z.coerce.number().min(0).max(10_000_000),
+    currentReading: z.coerce.number().min(0).max(10_000_000),
+    ratePerUnit: z.coerce.number().positive().max(1000),
   })
   .strict();
 
@@ -322,6 +389,23 @@ export async function recordMeterReadingAction(raw: unknown) {
     rateLimitBucket: "units:meter",
   });
   const input = meterSchema.parse(raw);
+
+  const [modRow] = await db
+    .select({ configJson: tenantModules.configJson })
+    .from(tenantModules)
+    .where(and(eq(tenantModules.tenantId, ctx.tenantId), eq(tenantModules.moduleKey, "booking_units")))
+    .limit(1);
+  if (!parseBookingUnitsConfig(modRow?.configJson).enableSubMeterSplitting) {
+    throw new Error("Electricity sub-meter auto-splitting is disabled for this tenant.");
+  }
+
+  const [group] = await db
+    .select({ id: modUnitsGroups.id })
+    .from(modUnitsGroups)
+    .where(and(eq(modUnitsGroups.id, input.groupId), eq(modUnitsGroups.tenantId, ctx.tenantId)))
+    .limit(1);
+  if (!group) throw new Error("Unit layout group not found in this tenant.");
+
   if (input.currentReading < input.previousReading) {
     throw new Error("Current meter reading cannot be less than previous reading.");
   }
@@ -329,15 +413,17 @@ export async function recordMeterReadingAction(raw: unknown) {
   const consumed = subQty(input.currentReading, input.previousReading);
   const totalCharge = mulQtyByRate(consumed, toMoneyString(input.ratePerUnit));
 
-  // Find active occupants in this group to auto-split electricity bill exactly in paise
   const activeOccupants = await db
-    .select({
-      partyId: coreParties.id,
-      partyName: coreParties.name,
-    })
+    .select({ partyId: coreParties.id, partyName: coreParties.name })
     .from(modUnitsBookings)
-    .innerJoin(modUnitsItems, eq(modUnitsBookings.unitId, modUnitsItems.id))
-    .innerJoin(coreParties, eq(modUnitsBookings.partyId, coreParties.id))
+    .innerJoin(
+      modUnitsItems,
+      and(eq(modUnitsBookings.unitId, modUnitsItems.id), eq(modUnitsItems.tenantId, ctx.tenantId)),
+    )
+    .innerJoin(
+      coreParties,
+      and(eq(modUnitsBookings.partyId, coreParties.id), eq(coreParties.tenantId, ctx.tenantId)),
+    )
     .where(
       and(
         eq(modUnitsBookings.tenantId, ctx.tenantId),
@@ -349,7 +435,11 @@ export async function recordMeterReadingAction(raw: unknown) {
   const uniqueOccupants = Array.from(
     new Map(activeOccupants.map((o) => [o.partyId, o])).values(),
   );
-  const splitCount = Math.max(1, uniqueOccupants.length);
+  if (uniqueOccupants.length === 0) {
+    throw new Error("No confirmed occupants found in this layout to split the sub-meter bill.");
+  }
+
+  const splitCount = uniqueOccupants.length;
   const totalPaise = parseScaled(totalCharge, 2);
   const baseSharePaise = totalPaise / BigInt(splitCount);
   const remainderPaise = totalPaise % BigInt(splitCount);
@@ -362,20 +452,36 @@ export async function recordMeterReadingAction(raw: unknown) {
 
   const perOccupantShare = formatScaled(baseSharePaise, 2);
   const id = nodeCrypto.randomUUID();
-  await db.insert(modUnitsMeterReadings).values({
-    id,
-    tenantId: ctx.tenantId,
-    groupId: input.groupId,
-    meterCode: input.meterCode.toUpperCase(),
-    previousReading: toQtyString(input.previousReading),
-    currentReading: toQtyString(input.currentReading),
-    consumedUnits: consumed,
-    ratePerUnit: toMoneyString(input.ratePerUnit),
-    totalCharge,
-    splitCount,
-    perOccupantShare,
-    allocatedJson: allocated,
-    createdBy: ctx.userId,
+  await db.transaction(async (tx) => {
+    await tx.insert(modUnitsMeterReadings).values({
+      id,
+      tenantId: ctx.tenantId,
+      groupId: input.groupId,
+      meterCode: input.meterCode.toUpperCase(),
+      previousReading: toQtyString(input.previousReading),
+      currentReading: toQtyString(input.currentReading),
+      consumedUnits: consumed,
+      ratePerUnit: toMoneyString(input.ratePerUnit),
+      totalCharge,
+      splitCount,
+      perOccupantShare,
+      allocatedJson: allocated,
+      createdBy: ctx.userId,
+    });
+    await appendAuditLog(
+      {
+        tenantId: ctx.tenantId,
+        actorUserId: ctx.userId,
+        actorRole: ctx.tenantRole,
+        action: "units.meter_recorded",
+        resourceType: "mod_units_meter_reading",
+        resourceId: id,
+        ipAddress: ctx.ipAddress,
+        userAgent: ctx.userAgent,
+        payload: { meterCode: input.meterCode.toUpperCase(), totalCharge, splitCount },
+      },
+      tx,
+    );
   });
 
   revalidatePath("/units");

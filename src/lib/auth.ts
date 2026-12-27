@@ -6,9 +6,23 @@ import { adminAc, defaultRoles, userAc } from "better-auth/plugins/admin/access"
 import { db } from "@/db";
 import * as schema from "@/db/schema";
 import { getActiveCryptoProvider } from "@/core/crypto";
-import { getBetterAuthSecret } from "@/lib/env";
+import { getBetterAuthSecret, isLocalUrl } from "@/lib/env";
 
-const baseURL = process.env.BETTER_AUTH_URL ?? process.env.APP_URL ?? "http://localhost:3000";
+const isProd = process.env.NODE_ENV === "production";
+const configuredUrl = process.env.BETTER_AUTH_URL?.trim() || process.env.APP_URL?.trim();
+if (isProd && !configuredUrl) {
+  throw new Error("BETTER_AUTH_URL (or APP_URL) is mandatory in production.");
+}
+const baseURL = configuredUrl || "http://localhost:3000";
+const useSecureCookies = baseURL.startsWith("https://");
+
+const trustedOrigins = isProd
+  ? [baseURL]
+  : [baseURL, "http://localhost:3000", "http://127.0.0.1:3000"];
+
+if (isProd && !useSecureCookies && !isLocalUrl(baseURL)) {
+  throw new Error("BETTER_AUTH_URL must use HTTPS in production for non-localhost origins.");
+}
 
 export const auth = betterAuth({
   appName: "Open Business Application Framework (OBAF)",
@@ -30,28 +44,34 @@ export const auth = betterAuth({
   }),
   emailAndPassword: {
     enabled: true,
+    // Disable unauthenticated public self-registration so attackers cannot flood Argon2id signups.
+    // Users are provisioned exclusively by Platform Admins or Tenant Owners.
+    disableSignUp: true,
     minPasswordLength: 8,
     maxPasswordLength: 128,
     password: {
-      // Argon2id via OBAF Dual-Provider Crypto Engine (native OpenSSL 3.5+/4.x or @noble/hashes fallback)
       hash: async (password: string) => getActiveCryptoProvider().argon2idHash(password),
       verify: async ({ hash, password }: { hash: string; password: string }) =>
         getActiveCryptoProvider().argon2idVerify(password, hash),
     },
   },
+  rateLimit: {
+    enabled: true,
+    window: 60,
+    max: 60,
+  },
   session: {
     expiresIn: 60 * 60 * 24 * 7, // 7 days
     updateAge: 60 * 60 * 24, // 24h sliding refresh
     cookieCache: {
-      enabled: false, // Keep browser cookies minimal (<4 KB) and revoke server-side immediately
+      enabled: false, // Minimal opaque session cookie (<4 KB), instant server-side revocation
     },
   },
   advanced: {
     database: {
       generateId: () => nodeCrypto.randomUUID(),
     },
-    useSecureCookies:
-      process.env.NODE_ENV === "production" && baseURL.startsWith("https://"),
+    useSecureCookies,
     defaultCookieAttributes: {
       httpOnly: true,
       sameSite: "lax",
@@ -63,10 +83,10 @@ export const auth = betterAuth({
     }),
     admin({
       defaultRole: "user",
-      adminRoles: ["admin", "platform_admin"],
+      // Restrict cross-tenant platform-admin privileges strictly to `platform_admin`
+      adminRoles: ["platform_admin"],
       roles: {
         ...defaultRoles,
-        admin: adminAc,
         platform_admin: adminAc,
         user: userAc,
       },
@@ -75,11 +95,7 @@ export const auth = betterAuth({
       issuer: "OBAF",
     }),
   ],
-  trustedOrigins: [
-    baseURL,
-    "http://localhost:3000",
-    "http://127.0.0.1:3000",
-  ],
+  trustedOrigins: Array.from(new Set(trustedOrigins)),
 });
 
 export type Session = typeof auth.$Infer.Session;

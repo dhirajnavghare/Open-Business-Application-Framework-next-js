@@ -263,6 +263,100 @@ describe("InnoDB Concurrency, DEK Rotation, Audit Tamper & Isolation Integration
     expect(afterDisabled?.qtyAvailable).toBe("40.0000");
   });
 
+  it("enforces NULL-last FEFO deduction ordering across multiple batches", async () => {
+    ensureAllModuleHooksRegistered();
+    const tId = await createTempTenant("fefo-null-last", ["billing", "inventory"]);
+    const partyId = nodeCrypto.randomUUID();
+    const itemId = nodeCrypto.randomUUID();
+    const godownId = nodeCrypto.randomUUID();
+    const batchNullId = nodeCrypto.randomUUID();
+    const batchSoonId = nodeCrypto.randomUUID();
+
+    await db.insert(coreParties).values({
+      id: partyId,
+      tenantId: tId,
+      partyType: "CUSTOMER",
+      name: "FEFO Buyer",
+      customFieldsJson: {},
+      active: true,
+    });
+    await db.insert(coreCatalogItems).values({
+      id: itemId,
+      tenantId: tId,
+      sku: "SKU-FEFO-1",
+      name: "FEFO Test Item",
+      unit: "BOX",
+      taxRate: "12.00",
+      salePrice: "100.00",
+      trackBatches: true,
+      customFieldsJson: {},
+      active: true,
+    });
+    await db.insert(modInventoryGodowns).values({
+      id: godownId,
+      tenantId: tId,
+      code: "GDN-F1",
+      name: "FEFO Godown",
+      active: true,
+    });
+    await db.insert(modInventoryBatches).values([
+      {
+        id: batchNullId,
+        tenantId: tId,
+        itemId,
+        godownId,
+        batchNumber: "B-NO-EXPIRY",
+        expiryDate: null,
+        qtyAvailable: "10.0000",
+        qtyReserved: "0.0000",
+        unitCost: "80.00",
+        mrp: "120.00",
+        customFieldsJson: {},
+      },
+      {
+        id: batchSoonId,
+        tenantId: tId,
+        itemId,
+        godownId,
+        batchNumber: "B-EXP-SOON",
+        expiryDate: new Date(Date.now() + 30 * 86_400_000),
+        qtyAvailable: "10.0000",
+        qtyReserved: "0.0000",
+        unitCost: "80.00",
+        mrp: "120.00",
+        customFieldsJson: {},
+      },
+    ]);
+
+    // Deduct 14 units without specifying batchId -> must consume ALL 10 from expiring batch FIRST, then 4 from NULL-expiry batch!
+    await db.transaction((tx) =>
+      emitHook(
+        "invoice.finalized",
+        {
+          tenantId: tId,
+          invoiceId: nodeCrypto.randomUUID(),
+          invoiceNumber: "INV/FEFO/001",
+          partyId,
+          grandTotal: "1400.00",
+          lines: [{ itemId, batchId: null, godownId, qty: "14.0000", description: "FEFO Test Item" }],
+          actorUserId: "tester",
+        },
+        tx,
+      ),
+    );
+
+    const [soonAfter] = await db
+      .select({ qtyAvailable: modInventoryBatches.qtyAvailable })
+      .from(modInventoryBatches)
+      .where(eq(modInventoryBatches.id, batchSoonId));
+    const [nullAfter] = await db
+      .select({ qtyAvailable: modInventoryBatches.qtyAvailable })
+      .from(modInventoryBatches)
+      .where(eq(modInventoryBatches.id, batchNullId));
+    expect(soonAfter?.qtyAvailable).toBe("0.0000");
+    expect(nullAfter?.qtyAvailable).toBe("6.0000");
+  });
+
   it("detects tampering inside the SHA3-256 + Hybrid ML-DSA-65 + SLH-DSA audit chain", async () => {
     const tId = await createTempTenant("audit-tamper", ["billing"]);
     await appendAuditLog({

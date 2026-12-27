@@ -36,8 +36,14 @@ export async function getBookingUnitsWorkspaceData(tenantId: string, conn: DbOrT
       startDate: modUnitsBookings.startDate,
     })
     .from(modUnitsBookings)
-    .innerJoin(modUnitsItems, eq(modUnitsBookings.unitId, modUnitsItems.id))
-    .innerJoin(coreParties, eq(modUnitsBookings.partyId, coreParties.id))
+    .innerJoin(
+      modUnitsItems,
+      and(eq(modUnitsBookings.unitId, modUnitsItems.id), eq(modUnitsItems.tenantId, tenantId)),
+    )
+    .innerJoin(
+      coreParties,
+      and(eq(modUnitsBookings.partyId, coreParties.id), eq(coreParties.tenantId, tenantId)),
+    )
     .where(eq(modUnitsBookings.tenantId, tenantId))
     .orderBy(desc(modUnitsBookings.createdAt))
     .limit(60);

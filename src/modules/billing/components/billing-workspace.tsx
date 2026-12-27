@@ -1,18 +1,19 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { toast } from "sonner";
 import {
-  FileText,
-  Printer,
   CheckCircle2,
-  Plus,
-  ShieldCheck,
   CreditCard,
-  UserPlus,
+  FileText,
   PackagePlus,
+  Plus,
+  Printer,
+  ShieldCheck,
+  Trash2,
+  UserPlus,
 } from "lucide-react";
 import {
   createCatalogItemAction,
@@ -25,7 +26,17 @@ import { useTerminology } from "@/components/providers/terminology-provider";
 import { Button } from "@/components/ui/button";
 import { Badge, Card, CardContent, CardDescription, CardHeader, CardTitle, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/card";
 import { Input, Label, Select } from "@/components/ui/fields";
-import { formatINR } from "@/lib/decimal";
+import { EmptyState, InlineHint, SearchInput, TabBar } from "@/components/ui/ux";
+import {
+  addMoney,
+  compareMoney,
+  formatINR,
+  mulWeightKgByQuintalRate,
+  percentOfMoney,
+  subMoney,
+  subQty,
+} from "@/lib/decimal";
+import { computeMultiLineInvoiceTotals } from "@/modules/billing/math";
 import { formatDateShort } from "@/lib/utils";
 
 type BillingWorkspaceProps = {
@@ -55,6 +66,14 @@ type BillingWorkspaceProps = {
   payments: Array<{ id: string; paymentNumber: string; partyName: string; amount: string; mode: string; paymentDate: Date | string }>;
 };
 
+const INVOICE_STATUS_META: Record<string, { label: string; variant: "success" | "info" | "warning" | "secondary" }> = {
+  PAID: { label: "Paid", variant: "success" },
+  PARTIAL: { label: "Part Paid", variant: "info" },
+  FINALIZED: { label: "Final / Unpaid", variant: "info" },
+  DRAFT: { label: "Draft", variant: "warning" },
+  CANCELLED: { label: "Cancelled", variant: "secondary" },
+};
+
 export function BillingWorkspace({
   taxMode,
   enableMandiPatti,
@@ -73,6 +92,10 @@ export function BillingWorkspace({
   const [tab, setTab] = useState<"invoices" | "new" | "parties" | "items" | "payments">("invoices");
   const [busy, setBusy] = useState(false);
 
+  // Filters
+  const [invSearch, setInvSearch] = useState("");
+  const [invStatus, setInvStatus] = useState<string>("ALL");
+
   // Invoice form state
   const [partyId, setPartyId] = useState(parties[0]?.id ?? "");
   const [invoiceType, setInvoiceType] = useState<"TAX_INVOICE" | "BILL_OF_SUPPLY" | "PATTI">(
@@ -81,14 +104,22 @@ export function BillingWorkspace({
   const [template, setTemplate] = useState(defaultTemplate);
   const [isInterState, setIsInterState] = useState(false);
   const [finalizeNow, setFinalizeNow] = useState(true);
-  const [selectedItemId, setSelectedItemId] = useState(items[0]?.id ?? "");
-  const [desc, setDesc] = useState(items[0]?.name ?? "");
-  const [qty, setQty] = useState("1");
-  const [rate, setRate] = useState(items[0]?.salePrice ?? "100");
-  const [taxRate, setTaxRate] = useState(items[0]?.taxRate ?? (taxMode === "GST" ? "18" : "0"));
+  const [lines, setLines] = useState<
+    Array<{ id: string; itemId: string; description: string; qty: string; rate: string; taxRate: string }>
+  >([
+    {
+      id: "line-1",
+      itemId: items[0]?.id ?? "",
+      description: items[0]?.name ?? "",
+      qty: "1",
+      rate: items[0]?.salePrice ?? "100",
+      taxRate: items[0]?.taxRate ?? (taxMode === "GST" ? "18" : "0"),
+    },
+  ]);
 
   // Mandi fields
   const [commodity, setCommodity] = useState("Soybean / सोयाबीन");
+  const [bagsCount, setBagsCount] = useState("10");
   const [grossWt, setGrossWt] = useState("520");
   const [tareWt, setTareWt] = useState("20");
   const [rateQtl, setRateQtl] = useState("4600");
@@ -115,24 +146,100 @@ export function BillingWorkspace({
   const [payAmt, setPayAmt] = useState("");
   const [payMode, setPayMode] = useState<"UPI" | "CASH" | "NEFT">("UPI");
 
-  const totalBilled = invoices.reduce((acc, inv) => acc + Number(inv.grandTotal), 0);
-  const totalCollected = invoices.reduce((acc, inv) => acc + Number(inv.paidAmount), 0);
-  const totalPending = Math.max(0, totalBilled - totalCollected);
+  const openInvoices = useMemo(
+    () => invoices.filter((i) => i.status === "FINALIZED" || i.status === "PARTIAL"),
+    [invoices],
+  );
 
-  const handleItemSelect = (id: string) => {
-    setSelectedItemId(id);
+  const filteredInvoices = useMemo(() => {
+    const q = invSearch.trim().toLowerCase();
+    return invoices.filter((inv) => {
+      if (invStatus !== "ALL" && inv.status !== invStatus) return false;
+      if (!q) return true;
+      return (
+        inv.invoiceNumber.toLowerCase().includes(q) ||
+        inv.partyName.toLowerCase().includes(q)
+      );
+    });
+  }, [invoices, invSearch, invStatus]);
+
+  const totalBilled = invoices.reduce((acc, inv) => addMoney(acc, inv.grandTotal), "0.00");
+  const totalCollected = invoices.reduce((acc, inv) => addMoney(acc, inv.paidAmount), "0.00");
+  const totalPendingRaw = subMoney(totalBilled, totalCollected);
+  const totalPending = compareMoney(totalPendingRaw, "0.00") > 0 ? totalPendingRaw : "0.00";
+
+  // Live bill preview (safe BigInt exact math, avoids surprises before saving)
+  const preview = useMemo(() => {
+    try {
+      if (invoiceType === "PATTI") {
+        const netKg = subQty(grossWt || "0", tareWt || "0");
+        if (Number(netKg) <= 0) return { label: "Net Payable", total: "0.00", detail: "Gross weight must exceed tare weight" };
+        const grossVal = mulWeightKgByQuintalRate(netKg, rateQtl || "0");
+        const comm = percentOfMoney(grossVal, commPct || "0");
+        const deductions = addMoney(addMoney(hamali || "0", tulai || "0"), comm);
+        const netPay = subMoney(grossVal, deductions);
+        return {
+          label: "Net Payable",
+          total: compareMoney(netPay, "0.00") >= 0 ? netPay : "0.00",
+          detail: `Net ${Number(netKg).toFixed(2)} kg • Gross ${formatINR(grossVal)} − Deductions ${formatINR(deductions)}`,
+        };
+      }
+      const calc = computeMultiLineInvoiceTotals(lines, { taxMode, isInterState });
+      if (Number(calc.taxTotal) > 0) {
+        return {
+          label: "Estimated Total",
+          total: calc.grandTotal,
+          detail: isInterState
+            ? `Subtotal ${formatINR(calc.subtotal)} + IGST ${formatINR(calc.igstTotal)}`
+            : `Subtotal ${formatINR(calc.subtotal)} + CGST ${formatINR(calc.cgstTotal)} + SGST ${formatINR(calc.sgstTotal)}`,
+        };
+      }
+      return { label: "Estimated Total", total: calc.subtotal, detail: `No tax applied` };
+    } catch {
+      return { label: "Estimated Total", total: "0.00", detail: "Enter valid numbers to preview" };
+    }
+  }, [invoiceType, grossWt, tareWt, rateQtl, commPct, hamali, tulai, lines, taxMode, isInterState]);
+
+  const updateLine = (lineId: string, patch: Partial<(typeof lines)[number]>) => {
+    setLines((prev) => prev.map((ln) => (ln.id === lineId ? { ...ln, ...patch } : ln)));
+  };
+
+  const handleLineItemSelect = (lineId: string, id: string) => {
     const found = items.find((x) => x.id === id);
     if (found) {
-      setDesc(found.name);
-      setRate(found.salePrice);
-      setTaxRate(found.taxRate);
+      updateLine(lineId, {
+        itemId: id,
+        description: found.name,
+        rate: found.salePrice,
+        taxRate: found.taxRate,
+      });
+    } else {
+      updateLine(lineId, { itemId: "" });
     }
+  };
+
+  const handleAddLine = () => {
+    setLines((prev) => [
+      ...prev,
+      {
+        id: `line-${Date.now()}-${prev.length + 1}`,
+        itemId: "",
+        description: "",
+        qty: "1",
+        rate: "0",
+        taxRate: taxMode === "GST" ? "18" : "0",
+      },
+    ]);
+  };
+
+  const handleRemoveLine = (lineId: string) => {
+    setLines((prev) => (prev.length > 1 ? prev.filter((ln) => ln.id !== lineId) : prev));
   };
 
   const handleCreateInvoice = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!partyId) {
-      toast.error(`Please select or create a ${partyTerm} first.`);
+      toast.error(`Please select or add a ${partyTerm} first.`);
       return;
     }
     setBusy(true);
@@ -143,21 +250,31 @@ export function BillingWorkspace({
         printTemplate: template,
         isInterState,
         finalizeNow,
-        lines: [
-          {
-            itemId: selectedItemId || null,
-            description: desc || commodity,
-            qty: Number(qty),
-            unit: items.find((x) => x.id === selectedItemId)?.unit ?? "PCS",
-            rate: Number(rate),
-            taxRate: taxMode === "GST" ? Number(taxRate) : 0,
-          },
-        ],
+        lines:
+          invoiceType === "PATTI"
+            ? [
+                {
+                  itemId: null,
+                  description: commodity,
+                  qty: 1,
+                  unit: "KG",
+                  rate: 0,
+                  taxRate: 0,
+                },
+              ]
+            : lines.map((ln) => ({
+                itemId: ln.itemId || null,
+                description: ln.description || "Item",
+                qty: Number(ln.qty),
+                unit: items.find((x) => x.id === ln.itemId)?.unit ?? "PCS",
+                rate: Number(ln.rate),
+                taxRate: taxMode === "GST" ? Number(ln.taxRate) : 0,
+              })),
         ...(invoiceType === "PATTI"
           ? {
               mandi: {
                 commodity,
-                bagsCount: 10,
+                bagsCount: Number(bagsCount) || 0,
                 grossWeightKg: Number(grossWt),
                 tareWeightKg: Number(tareWt),
                 ratePerQuintal: Number(rateQtl),
@@ -170,12 +287,12 @@ export function BillingWorkspace({
       };
       const res = await createInvoiceAction(payload);
       toast.success(
-        `${invoiceTerm} ${res.invoiceNumber} created${res.docSignatureId ? " & PQC signed!" : " as draft."}`,
+        `${invoiceTerm} ${res.invoiceNumber} saved${res.docSignatureId ? " and signed!" : " as a draft."}`,
       );
       setTab("invoices");
       router.refresh();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to create invoice");
+      toast.error(err instanceof Error ? err.message : `Could not create ${invoiceTerm.toLowerCase()}.`);
     } finally {
       setBusy(false);
     }
@@ -185,10 +302,10 @@ export function BillingWorkspace({
     setBusy(true);
     try {
       const res = await finalizeInvoiceAction(invoiceId);
-      toast.success(`Finalized & signed (${res.docSignatureId})`);
+      toast.success(`Finalized & ready to share (${res.docSignatureId}).`);
       router.refresh();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Finalization failed");
+      toast.error(err instanceof Error ? err.message : "Could not finalize this bill.");
     } finally {
       setBusy(false);
     }
@@ -200,19 +317,19 @@ export function BillingWorkspace({
     try {
       const res = await createPartyAction({
         partyType: "CUSTOMER",
-        name: pName,
-        phone: pPhone,
-        city: pCity,
-        gstin: pGstin,
+        name: pName.trim(),
+        phone: pPhone.trim(),
+        city: pCity.trim(),
+        gstin: pGstin.trim(),
       });
-      toast.success(`${partyTerm} created (GSTIN encrypted at rest).`);
+      toast.success(`${partyTerm} added safely.`);
       setPName("");
       setPPhone("");
       setPGstin("");
       setPartyId(res.id);
       router.refresh();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed");
+      toast.error(err instanceof Error ? err.message : `Could not add ${partyTerm.toLowerCase()}.`);
     } finally {
       setBusy(false);
     }
@@ -223,21 +340,29 @@ export function BillingWorkspace({
     setBusy(true);
     try {
       const res = await createCatalogItemAction({
-        sku: iSku,
-        name: iName,
-        unit: iUnit,
-        hsnSac: iHsn,
+        sku: iSku.trim(),
+        name: iName.trim(),
+        unit: iUnit.trim() || "PCS",
+        hsnSac: iHsn.trim(),
         salePrice: Number(iPrice),
         taxRate: Number(iTax),
         trackBatches: true,
       });
-      toast.success(`${itemTerm} added to catalog.`);
+      toast.success(`${itemTerm} added to your catalog.`);
       setISku("");
       setIName("");
-      setSelectedItemId(res.id);
+      setLines((prev) =>
+        prev.map((ln, idx) =>
+          idx === 0 && !ln.description
+            ? { ...ln, itemId: res.id, description: iName.trim(), rate: iPrice, taxRate: iTax }
+            : idx === 0
+              ? { ...ln, itemId: res.id, description: iName.trim(), rate: iPrice, taxRate: iTax }
+              : ln,
+        ),
+      );
       router.refresh();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed");
+      toast.error(err instanceof Error ? err.message : `Could not add ${itemTerm.toLowerCase()}.`);
     } finally {
       setBusy(false);
     }
@@ -253,12 +378,12 @@ export function BillingWorkspace({
         amount: Number(payAmt),
         mode: payMode,
       });
-      toast.success(`Payment ${res.paymentNumber} recorded (${res.newStatus}).`);
+      toast.success(`Payment ${res.paymentNumber} saved.`);
       setPayAmt("");
       setPayInvId("");
       router.refresh();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Payment failed");
+      toast.error(err instanceof Error ? err.message : "Could not record payment.");
     } finally {
       setBusy(false);
     }
@@ -266,147 +391,162 @@ export function BillingWorkspace({
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+      <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-slate-900">
-            {invoiceTerm}s & Settlements
+            {invoiceTerm}s & Payments
           </h1>
-          <p className="text-sm text-slate-500">
-            Row-locked numbering, pure-JS PDF engine, atomic inventory hook & hybrid ML-DSA-65 QR proof.
+          <p className="mt-1 text-sm text-slate-600">
+            Create bills, track collections, download PDFs, and print receipts easily.
           </p>
         </div>
-        <div className="flex flex-wrap gap-2">
-          {(["invoices", "new", "parties", "items", "payments"] as const).map((k) => (
-            <Button
-              key={k}
-              size="sm"
-              variant={tab === k ? "default" : "outline"}
-              onClick={() => setTab(k)}
-            >
-              {k === "new" && <Plus className="h-3.5 w-3.5" />}
-              {k === "parties" && <UserPlus className="h-3.5 w-3.5" />}
-              {k === "items" && <PackagePlus className="h-3.5 w-3.5" />}
-              {k === "payments" && <CreditCard className="h-3.5 w-3.5" />}
-              {k === "invoices"
-                ? `${invoiceTerm}s`
-                : k === "new"
-                  ? `New ${invoiceTerm}`
-                  : k === "parties"
-                    ? `${partyTerm}s`
-                    : k === "items"
-                      ? `Catalog`
-                      : "Payments"}
-            </Button>
-          ))}
-        </div>
+        <TabBar
+          ariaLabel="Billing sections"
+          active={tab}
+          onChange={setTab}
+          tabs={[
+            { key: "invoices", label: `${invoiceTerm}s`, badge: invoices.length },
+            { key: "new", label: `New ${invoiceTerm}`, icon: Plus },
+            { key: "parties", label: `${partyTerm}s`, icon: UserPlus, badge: parties.length },
+            { key: "items", label: "Catalog", icon: PackagePlus, badge: items.length },
+            { key: "payments", label: "Payments", icon: CreditCard, badge: openInvoices.length },
+          ]}
+        />
       </div>
 
-      <div className="grid gap-4 sm:grid-cols-3">
+      <div className="grid gap-3 sm:grid-cols-3">
         <Card>
-          <CardHeader className="pb-2">
+          <CardHeader className="pb-4">
             <CardDescription>Total Billed</CardDescription>
-            <CardTitle className="text-xl">{formatINR(totalBilled)}</CardTitle>
+            <CardTitle className="text-2xl">{formatINR(totalBilled)}</CardTitle>
           </CardHeader>
         </Card>
         <Card>
-          <CardHeader className="pb-2">
-            <CardDescription>Collected</CardDescription>
-            <CardTitle className="text-xl text-emerald-700">{formatINR(totalCollected)}</CardTitle>
+          <CardHeader className="pb-4">
+            <CardDescription>Received</CardDescription>
+            <CardTitle className="text-2xl text-emerald-700">{formatINR(totalCollected)}</CardTitle>
           </CardHeader>
         </Card>
         <Card>
-          <CardHeader className="pb-2">
-            <CardDescription>Outstanding Balance</CardDescription>
-            <CardTitle className="text-xl text-amber-700">{formatINR(totalPending)}</CardTitle>
+          <CardHeader className="pb-4">
+            <CardDescription>Pending to Collect</CardDescription>
+            <CardTitle className="text-2xl text-amber-800">{formatINR(totalPending)}</CardTitle>
           </CardHeader>
         </Card>
       </div>
 
       {tab === "invoices" && (
         <Card>
+          <div className="flex flex-col gap-2.5 border-b border-slate-100 p-4 sm:flex-row sm:items-center">
+            <SearchInput
+              value={invSearch}
+              onChange={setInvSearch}
+              placeholder={`Search by bill number or ${partyTerm.toLowerCase()}...`}
+              label={`Search ${invoiceTerm.toLowerCase()}s`}
+            />
+            <Select
+              aria-label="Filter by bill status"
+              value={invStatus}
+              onChange={(e) => setInvStatus(e.target.value)}
+              className="sm:w-44"
+            >
+              <option value="ALL">All statuses ({invoices.length})</option>
+              <option value="DRAFT">Draft</option>
+              <option value="FINALIZED">Final / Unpaid</option>
+              <option value="PARTIAL">Part Paid</option>
+              <option value="PAID">Paid</option>
+            </Select>
+          </div>
           <CardContent className="p-0">
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Number</TableHead>
-                  <TableHead>{partyTerm}</TableHead>
-                  <TableHead>Date</TableHead>
-                  <TableHead>Total</TableHead>
-                  <TableHead>Paid</TableHead>
-                  <TableHead>Status</TableHead>
-                  <TableHead>PQC Proof</TableHead>
-                  <TableHead className="text-right">Print / Actions</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {invoices.map((inv) => (
-                  <TableRow key={inv.id}>
-                    <TableCell className="font-mono text-xs font-semibold">{inv.invoiceNumber}</TableCell>
-                    <TableCell>{inv.partyName}</TableCell>
-                    <TableCell className="text-xs text-slate-500">{formatDateShort(inv.issueDate)}</TableCell>
-                    <TableCell className="font-semibold">{formatINR(inv.grandTotal)}</TableCell>
-                    <TableCell className="text-emerald-700">{formatINR(inv.paidAmount)}</TableCell>
-                    <TableCell>
-                      <Badge
-                        variant={
-                          inv.status === "PAID"
-                            ? "success"
-                            : inv.status === "FINALIZED" || inv.status === "PARTIAL"
-                              ? "info"
-                              : "warning"
-                        }
-                      >
-                        {inv.status}
-                      </Badge>
-                    </TableCell>
-                    <TableCell>
-                      {inv.docSignatureId ? (
-                        <Link
-                          href={`/verify/${inv.docSignatureId}`}
-                          className="inline-flex items-center gap-1 font-mono text-[11px] text-teal-700 hover:underline"
-                        >
-                          <ShieldCheck className="h-3.5 w-3.5" /> {inv.docSignatureId.slice(0, 12)}
-                        </Link>
-                      ) : (
-                        <span className="text-xs text-slate-400">Draft</span>
-                      )}
-                    </TableCell>
-                    <TableCell className="text-right">
-                      <div className="inline-flex items-center gap-1.5">
-                        {inv.status === "DRAFT" && (
-                          <Button size="sm" onClick={() => handleFinalize(inv.id)} disabled={busy}>
-                            <CheckCircle2 className="h-3.5 w-3.5" /> Finalize
-                          </Button>
-                        )}
-                        <a
-                          href={`/api/pdf/invoice/${inv.id}?template=${inv.printTemplate}`}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2 py-1 text-xs hover:bg-slate-50"
-                          title="Download Pure-JS PDF"
-                        >
-                          <FileText className="h-3.5 w-3.5 text-teal-700" /> PDF
-                        </a>
-                        <Link
-                          href={`/print/invoice/${inv.id}?template=${inv.printTemplate}`}
-                          className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2 py-1 text-xs hover:bg-slate-50"
-                          title="Browser print view"
-                        >
-                          <Printer className="h-3.5 w-3.5" />
-                        </Link>
-                      </div>
-                    </TableCell>
-                  </TableRow>
-                ))}
-                {invoices.length === 0 && (
+            {filteredInvoices.length === 0 ? (
+              <EmptyState
+                icon={FileText}
+                title={invoices.length === 0 ? `No ${invoiceTerm.toLowerCase()}s yet` : "No matching bills"}
+                description={
+                  invoices.length === 0
+                    ? `Create your first ${invoiceTerm.toLowerCase()} to download a PDF or print a receipt.`
+                    : "Try clearing your search or choosing a different status filter."
+                }
+                actionLabel={invoices.length === 0 ? `New ${invoiceTerm}` : "Reset Filters"}
+                onAction={() => {
+                  if (invoices.length === 0) setTab("new");
+                  else {
+                    setInvSearch("");
+                    setInvStatus("ALL");
+                  }
+                }}
+              />
+            ) : (
+              <Table>
+                <TableHeader>
                   <TableRow>
-                    <TableCell colSpan={8} className="py-8 text-center text-sm text-slate-500">
-                      No {invoiceTerm.toLowerCase()}s yet. Click &ldquo;New {invoiceTerm}&rdquo; to create one.
-                    </TableCell>
+                    <TableHead>Bill No.</TableHead>
+                    <TableHead>{partyTerm}</TableHead>
+                    <TableHead>Date</TableHead>
+                    <TableHead>Total</TableHead>
+                    <TableHead>Paid</TableHead>
+                    <TableHead>Status</TableHead>
+                    <TableHead>Authenticity</TableHead>
+                    <TableHead className="text-right">Actions</TableHead>
                   </TableRow>
-                )}
-              </TableBody>
-            </Table>
+                </TableHeader>
+                <TableBody>
+                  {filteredInvoices.map((inv) => {
+                    const sm = INVOICE_STATUS_META[inv.status] ?? { label: inv.status, variant: "secondary" as const };
+                    return (
+                      <TableRow key={inv.id}>
+                        <TableCell className="font-mono text-xs font-semibold">{inv.invoiceNumber}</TableCell>
+                        <TableCell className="font-medium">{inv.partyName}</TableCell>
+                        <TableCell className="text-xs text-slate-600">{formatDateShort(inv.issueDate)}</TableCell>
+                        <TableCell className="font-semibold">{formatINR(inv.grandTotal)}</TableCell>
+                        <TableCell className="text-emerald-700">{formatINR(inv.paidAmount)}</TableCell>
+                        <TableCell>
+                          <Badge variant={sm.variant}>{sm.label}</Badge>
+                        </TableCell>
+                        <TableCell>
+                          {inv.docSignatureId ? (
+                            <Link
+                              href={`/verify/${inv.docSignatureId}`}
+                              className="inline-flex items-center gap-1 font-mono text-xs text-teal-700 hover:underline"
+                            >
+                              <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" /> {inv.docSignatureId.slice(0, 12)}
+                            </Link>
+                          ) : (
+                            <span className="text-xs text-slate-500">Draft</span>
+                          )}
+                        </TableCell>
+                        <TableCell className="text-right">
+                          <div className="inline-flex items-center gap-1.5">
+                            {inv.status === "DRAFT" && (
+                              <Button size="sm" onClick={() => handleFinalize(inv.id)} disabled={busy}>
+                                <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" /> Finalize
+                              </Button>
+                            )}
+                            <a
+                              href={`/api/pdf/invoice/${inv.id}?template=${inv.printTemplate}`}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="inline-flex min-h-9 sm:min-h-8 items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-800 hover:bg-slate-50"
+                              title="Download PDF"
+                            >
+                              <FileText className="h-3.5 w-3.5 text-teal-700" aria-hidden="true" /> PDF
+                            </a>
+                            <Link
+                              href={`/print/invoice/${inv.id}?template=${inv.printTemplate}`}
+                              className="inline-flex min-h-9 min-w-9 sm:min-h-8 sm:min-w-8 items-center justify-center rounded-md border border-slate-300 bg-white px-2 py-1 text-xs hover:bg-slate-50"
+                              aria-label={`Print ${inv.invoiceNumber}`}
+                              title="Print receipt"
+                            >
+                              <Printer className="h-3.5 w-3.5" aria-hidden="true" />
+                            </Link>
+                          </div>
+                        </TableCell>
+                      </TableRow>
+                    );
+                  })}
+                </TableBody>
+              </Table>
+            )}
           </CardContent>
         </Card>
       )}
@@ -416,14 +556,28 @@ export function BillingWorkspace({
           <CardHeader>
             <CardTitle>Create {invoiceTerm}</CardTitle>
             <CardDescription>
-              Finalizing emits <code className="font-mono">invoice.finalized</code> inside InnoDB transaction (deducting stock if inventory is enabled) and signs a PQC verification QR.
+              Fill in the details below. You will see the estimated total before saving.
             </CardDescription>
           </CardHeader>
-          <CardContent>
+          <CardContent className="space-y-5">
+            {parties.length === 0 && (
+              <InlineHint tone="warning">
+                You need at least one {partyTerm.toLowerCase()} before creating a bill.{" "}
+                <button
+                  type="button"
+                  onClick={() => setTab("parties")}
+                  className="font-semibold underline underline-offset-2"
+                >
+                  Add a {partyTerm.toLowerCase()} now
+                </button>
+              </InlineHint>
+            )}
             <form onSubmit={handleCreateInvoice} className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
               <div className="space-y-1.5">
-                <Label>{partyTerm}</Label>
-                <Select value={partyId} onChange={(e) => setPartyId(e.target.value)} required>
+                <Label htmlFor="bill-party">
+                  {partyTerm} <span className="text-red-600">*</span>
+                </Label>
+                <Select id="bill-party" value={partyId} onChange={(e) => setPartyId(e.target.value)} required>
                   <option value="">Select {partyTerm}</option>
                   {parties.map((p) => (
                     <option key={p.id} value={p.id}>
@@ -433,8 +587,9 @@ export function BillingWorkspace({
                 </Select>
               </div>
               <div className="space-y-1.5">
-                <Label>Document Type</Label>
+                <Label htmlFor="bill-type">Bill Type</Label>
                 <Select
+                  id="bill-type"
                   value={invoiceType}
                   onChange={(e) => setInvoiceType(e.target.value as "TAX_INVOICE" | "BILL_OF_SUPPLY" | "PATTI")}
                 >
@@ -444,94 +599,187 @@ export function BillingWorkspace({
                 </Select>
               </div>
               <div className="space-y-1.5">
-                <Label>Print / PDF Template</Label>
+                <Label htmlFor="bill-template">Print Layout</Label>
                 <Select
+                  id="bill-template"
                   value={template}
                   onChange={(e) => setTemplate(e.target.value as typeof template)}
                 >
-                  <option value="a4_gst_invoice">A4 GST Invoice</option>
-                  <option value="thermal_80mm">Thermal 80mm Receipt</option>
-                  <option value="a5_bilingual_patti">A5 Bilingual Patti (EN/MR/HI)</option>
+                  <option value="a4_gst_invoice">A4 Full Page (GST)</option>
+                  <option value="thermal_80mm">Thermal 80mm Slip</option>
+                  <option value="a5_bilingual_patti">A5 Patti (EN / MR / HI)</option>
+                  <option value="lr_3copy_bilty">3-Copy Bilty Format</option>
                 </Select>
               </div>
 
               {invoiceType !== "PATTI" ? (
-                <>
-                  <div className="space-y-1.5">
-                    <Label>{itemTerm} (Optional stock link)</Label>
-                    <Select value={selectedItemId} onChange={(e) => handleItemSelect(e.target.value)}>
-                      <option value="">Custom line item</option>
-                      {items.map((it) => (
-                        <option key={it.id} value={it.id}>
-                          {it.sku} — {it.name}
-                        </option>
-                      ))}
-                    </Select>
+                <div className="space-y-3 sm:col-span-2 lg:col-span-3">
+                  <div className="flex items-center justify-between">
+                    <span className="text-sm font-semibold text-slate-900">
+                      Bill Items ({lines.length})
+                    </span>
+                    <Button type="button" size="sm" variant="outline" onClick={handleAddLine}>
+                      <Plus className="h-3.5 w-3.5" aria-hidden="true" /> Add Another Line
+                    </Button>
                   </div>
-                  <div className="space-y-1.5 sm:col-span-2">
-                    <Label>Description</Label>
-                    <Input required value={desc} onChange={(e) => setDesc(e.target.value)} placeholder="Service / SKU description" />
+                  <div className="space-y-3">
+                    {lines.map((ln, idx) => (
+                      <div
+                        key={ln.id}
+                        className="grid gap-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 sm:grid-cols-2 lg:grid-cols-12"
+                      >
+                        <div className="space-y-1 lg:col-span-3">
+                          <Label htmlFor={`bill-item-${idx}`}>{itemTerm} (optional)</Label>
+                          <Select
+                            id={`bill-item-${idx}`}
+                            value={ln.itemId}
+                            onChange={(e) => handleLineItemSelect(ln.id, e.target.value)}
+                          >
+                            <option value="">Custom description</option>
+                            {items.map((it) => (
+                              <option key={it.id} value={it.id}>
+                                {it.sku} — {it.name}
+                              </option>
+                            ))}
+                          </Select>
+                        </div>
+                        <div className="space-y-1 lg:col-span-3">
+                          <Label htmlFor={`bill-desc-${idx}`}>
+                            Description <span className="text-red-600">*</span>
+                          </Label>
+                          <Input
+                            id={`bill-desc-${idx}`}
+                            required
+                            value={ln.description}
+                            onChange={(e) => updateLine(ln.id, { description: e.target.value })}
+                            placeholder="What are you billing for?"
+                          />
+                        </div>
+                        <div className="space-y-1 lg:col-span-2">
+                          <Label htmlFor={idx === 0 ? "bill-qty" : `bill-qty-${idx}`}>
+                            Qty <span className="text-red-600">*</span>
+                          </Label>
+                          <Input
+                            id={idx === 0 ? "bill-qty" : `bill-qty-${idx}`}
+                            type="number"
+                            step="0.0001"
+                            min="0.0001"
+                            required
+                            value={ln.qty}
+                            onChange={(e) => updateLine(ln.id, { qty: e.target.value })}
+                          />
+                        </div>
+                        <div className="space-y-1 lg:col-span-2">
+                          <Label htmlFor={`bill-rate-${idx}`}>
+                            Rate (₹) <span className="text-red-600">*</span>
+                          </Label>
+                          <Input
+                            id={`bill-rate-${idx}`}
+                            type="number"
+                            step="0.01"
+                            min="0"
+                            required
+                            value={ln.rate}
+                            onChange={(e) => updateLine(ln.id, { rate: e.target.value })}
+                          />
+                        </div>
+                        <div className="flex items-end gap-1.5 lg:col-span-2">
+                          <div className="flex-1 space-y-1">
+                            <Label htmlFor={`bill-tax-${idx}`}>GST %</Label>
+                            <Input
+                              id={`bill-tax-${idx}`}
+                              type="number"
+                              step="0.01"
+                              min="0"
+                              max="100"
+                              value={ln.taxRate}
+                              onChange={(e) => updateLine(ln.id, { taxRate: e.target.value })}
+                            />
+                          </div>
+                          {lines.length > 1 && (
+                            <Button
+                              type="button"
+                              size="icon"
+                              variant="ghost"
+                              aria-label={`Remove line ${idx + 1}`}
+                              onClick={() => handleRemoveLine(ln.id)}
+                            >
+                              <Trash2 className="h-4 w-4 text-red-600" />
+                            </Button>
+                          )}
+                        </div>
+                      </div>
+                    ))}
                   </div>
-                  <div className="space-y-1.5">
-                    <Label>Quantity</Label>
-                    <Input type="number" step="0.0001" required value={qty} onChange={(e) => setQty(e.target.value)} />
-                  </div>
-                  <div className="space-y-1.5">
-                    <Label>Rate (₹)</Label>
-                    <Input type="number" step="0.01" required value={rate} onChange={(e) => setRate(e.target.value)} />
-                  </div>
-                  <div className="space-y-1.5">
-                    <Label>GST Rate (%)</Label>
-                    <Input type="number" step="0.01" value={taxRate} onChange={(e) => setTaxRate(e.target.value)} />
-                  </div>
-                </>
+                </div>
               ) : (
                 <>
                   <div className="space-y-1.5">
-                    <Label>Commodity (English / मराठी / हिंदी)</Label>
-                    <Input value={commodity} onChange={(e) => setCommodity(e.target.value)} />
+                    <Label htmlFor="mandi-comm">Commodity (EN / मराठी / हिंदी)</Label>
+                    <Input id="mandi-comm" value={commodity} onChange={(e) => setCommodity(e.target.value)} />
                   </div>
                   <div className="space-y-1.5">
-                    <Label>Gross Weight (kg)</Label>
-                    <Input type="number" step="0.01" value={grossWt} onChange={(e) => setGrossWt(e.target.value)} />
+                    <Label htmlFor="mandi-bags">Bags / पोती</Label>
+                    <Input id="mandi-bags" type="number" min="0" value={bagsCount} onChange={(e) => setBagsCount(e.target.value)} />
                   </div>
                   <div className="space-y-1.5">
-                    <Label>Tare Weight (kg)</Label>
-                    <Input type="number" step="0.01" value={tareWt} onChange={(e) => setTareWt(e.target.value)} />
+                    <Label htmlFor="mandi-gross">Gross Weight (kg)</Label>
+                    <Input id="mandi-gross" type="number" step="0.01" value={grossWt} onChange={(e) => setGrossWt(e.target.value)} />
                   </div>
                   <div className="space-y-1.5">
-                    <Label>Rate per Quintal (₹)</Label>
-                    <Input type="number" step="0.01" value={rateQtl} onChange={(e) => setRateQtl(e.target.value)} />
+                    <Label htmlFor="mandi-tare">Tare Weight (kg)</Label>
+                    <Input id="mandi-tare" type="number" step="0.01" value={tareWt} onChange={(e) => setTareWt(e.target.value)} />
                   </div>
                   <div className="space-y-1.5">
-                    <Label>Hamali (₹)</Label>
-                    <Input type="number" step="0.01" value={hamali} onChange={(e) => setHamali(e.target.value)} />
+                    <Label htmlFor="mandi-rate">Rate per Quintal (₹)</Label>
+                    <Input id="mandi-rate" type="number" step="0.01" value={rateQtl} onChange={(e) => setRateQtl(e.target.value)} />
                   </div>
                   <div className="space-y-1.5">
-                    <Label>Tulai (₹)</Label>
-                    <Input type="number" step="0.01" value={tulai} onChange={(e) => setTulai(e.target.value)} />
+                    <Label htmlFor="mandi-hamali">Hamali (₹)</Label>
+                    <Input id="mandi-hamali" type="number" step="0.01" value={hamali} onChange={(e) => setHamali(e.target.value)} />
                   </div>
                   <div className="space-y-1.5">
-                    <Label>Commission (%)</Label>
-                    <Input type="number" step="0.01" value={commPct} onChange={(e) => setCommPct(e.target.value)} />
+                    <Label htmlFor="mandi-tulai">Tulai (₹)</Label>
+                    <Input id="mandi-tulai" type="number" step="0.01" value={tulai} onChange={(e) => setTulai(e.target.value)} />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="mandi-pct">Commission (%)</Label>
+                    <Input id="mandi-pct" type="number" step="0.01" value={commPct} onChange={(e) => setCommPct(e.target.value)} />
                   </div>
                 </>
               )}
 
-              <div className="flex items-center gap-4 sm:col-span-2 lg:col-span-3">
-                <label className="flex items-center gap-2 text-xs text-slate-700">
-                  <input type="checkbox" checked={isInterState} onChange={(e) => setIsInterState(e.target.checked)} className="accent-teal-700" />
-                  Inter-state supply (IGST)
-                </label>
-                <label className="flex items-center gap-2 text-xs text-slate-700">
-                  <input type="checkbox" checked={finalizeNow} onChange={(e) => setFinalizeNow(e.target.checked)} className="accent-teal-700" />
-                  Finalize immediately (deduct stock + PQC sign QR)
+              <div className="rounded-xl border border-teal-200 bg-teal-50/70 p-4 sm:col-span-2 lg:col-span-3">
+                <div className="flex flex-col justify-between gap-2 sm:flex-row sm:items-center">
+                  <div>
+                    <div className="text-xs font-semibold uppercase tracking-wide text-teal-800">
+                      {preview.label}
+                    </div>
+                    <div className="text-xs text-teal-900">{preview.detail}</div>
+                  </div>
+                  <div className="text-2xl font-bold text-teal-950">{formatINR(preview.total)}</div>
+                </div>
+              </div>
+
+              <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center sm:gap-5 sm:col-span-2 lg:col-span-3">
+                {invoiceType !== "PATTI" && taxMode === "GST" && (
+                  <label className="flex items-center gap-2 text-sm text-slate-800 cursor-pointer">
+                    <input type="checkbox" checked={isInterState} onChange={(e) => setIsInterState(e.target.checked)} className="h-4 w-4 accent-teal-700" />
+                    Buyer is in another state (charge IGST)
+                  </label>
+                )}
+                <label className="flex items-center gap-2 text-sm text-slate-800 cursor-pointer">
+                  <input type="checkbox" checked={finalizeNow} onChange={(e) => setFinalizeNow(e.target.checked)} className="h-4 w-4 accent-teal-700" />
+                  Finalize right away (updates stock & adds verification QR)
                 </label>
               </div>
-              <div className="sm:col-span-2 lg:col-span-3">
-                <Button type="submit" disabled={busy}>
-                  <CheckCircle2 className="h-4 w-4" />
-                  {busy ? "Processing..." : finalizeNow ? `Create & Finalize ${invoiceTerm}` : "Save Draft"}
+              <div className="flex flex-wrap gap-2 sm:col-span-2 lg:col-span-3">
+                <Button type="submit" size="lg" disabled={busy || !partyId}>
+                  <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
+                  {busy ? "Saving..." : finalizeNow ? `Create & Finalize ${invoiceTerm}` : "Save Draft"}
+                </Button>
+                <Button type="button" size="lg" variant="outline" onClick={() => setTab("invoices")}>
+                  Cancel
                 </Button>
               </div>
             </form>
@@ -544,25 +792,25 @@ export function BillingWorkspace({
           <Card>
             <CardHeader>
               <CardTitle>Add {partyTerm}</CardTitle>
-              <CardDescription>GSTIN & PAN encrypted with AES-256-GCM + AAD.</CardDescription>
+              <CardDescription>Tax IDs are saved encrypted for privacy.</CardDescription>
             </CardHeader>
             <CardContent>
               <form onSubmit={handleCreateParty} className="space-y-3">
-                <div className="space-y-1">
-                  <Label>Name</Label>
-                  <Input required value={pName} onChange={(e) => setPName(e.target.value)} />
+                <div className="space-y-1.5">
+                  <Label htmlFor="party-name">Name <span className="text-red-600">*</span></Label>
+                  <Input id="party-name" required placeholder="Business or person name" value={pName} onChange={(e) => setPName(e.target.value)} />
                 </div>
-                <div className="space-y-1">
-                  <Label>Phone</Label>
-                  <Input value={pPhone} onChange={(e) => setPPhone(e.target.value)} placeholder="+919822000000" />
+                <div className="space-y-1.5">
+                  <Label htmlFor="party-phone">Phone (for WhatsApp reminders)</Label>
+                  <Input id="party-phone" type="tel" inputMode="tel" value={pPhone} onChange={(e) => setPPhone(e.target.value)} placeholder="+919822000000" />
                 </div>
-                <div className="space-y-1">
-                  <Label>City</Label>
-                  <Input value={pCity} onChange={(e) => setPCity(e.target.value)} />
+                <div className="space-y-1.5">
+                  <Label htmlFor="party-city">City</Label>
+                  <Input id="party-city" value={pCity} onChange={(e) => setPCity(e.target.value)} />
                 </div>
-                <div className="space-y-1">
-                  <Label>GSTIN (Encrypted)</Label>
-                  <Input value={pGstin} onChange={(e) => setPGstin(e.target.value.toUpperCase())} />
+                <div className="space-y-1.5">
+                  <Label htmlFor="party-gstin">GSTIN (optional)</Label>
+                  <Input id="party-gstin" placeholder="27AAECA1234F1Z5" value={pGstin} onChange={(e) => setPGstin(e.target.value.toUpperCase())} />
                 </div>
                 <Button type="submit" className="w-full" disabled={busy}>Add {partyTerm}</Button>
               </form>
@@ -570,26 +818,34 @@ export function BillingWorkspace({
           </Card>
           <Card className="lg:col-span-2">
             <CardContent className="p-0">
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>Name</TableHead>
-                    <TableHead>Type</TableHead>
-                    <TableHead>City</TableHead>
-                    <TableHead>GSTIN (Masked)</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {parties.map((p) => (
-                    <TableRow key={p.id}>
-                      <TableCell className="font-medium">{p.name}</TableCell>
-                      <TableCell><Badge variant="secondary">{p.partyType}</Badge></TableCell>
-                      <TableCell>{p.city ?? "—"}</TableCell>
-                      <TableCell className="font-mono text-xs">{p.gstinMasked ?? "—"}</TableCell>
+              {parties.length === 0 ? (
+                <EmptyState
+                  icon={UserPlus}
+                  title={`No ${partyTerm.toLowerCase()}s added yet`}
+                  description={`Use the form to add your first ${partyTerm.toLowerCase()}.`}
+                />
+              ) : (
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Name</TableHead>
+                      <TableHead>Type</TableHead>
+                      <TableHead>City</TableHead>
+                      <TableHead>GSTIN (Masked)</TableHead>
                     </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
+                  </TableHeader>
+                  <TableBody>
+                    {parties.map((p) => (
+                      <TableRow key={p.id}>
+                        <TableCell className="font-medium">{p.name}</TableCell>
+                        <TableCell><Badge variant="secondary">{p.partyType}</Badge></TableCell>
+                        <TableCell>{p.city ?? "—"}</TableCell>
+                        <TableCell className="font-mono text-xs">{p.gstinMasked ?? "—"}</TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              )}
             </CardContent>
           </Card>
         </div>
@@ -600,18 +856,19 @@ export function BillingWorkspace({
           <Card>
             <CardHeader>
               <CardTitle>Add {itemTerm}</CardTitle>
+              <CardDescription>Saved items auto-fill rates when creating bills.</CardDescription>
             </CardHeader>
             <CardContent>
               <form onSubmit={handleCreateItem} className="space-y-3">
-                <div className="space-y-1"><Label>SKU</Label><Input required value={iSku} onChange={(e) => setISku(e.target.value)} /></div>
-                <div className="space-y-1"><Label>Name</Label><Input required value={iName} onChange={(e) => setIName(e.target.value)} /></div>
+                <div className="space-y-1.5"><Label htmlFor="item-sku">Item Code / SKU <span className="text-red-600">*</span></Label><Input id="item-sku" required placeholder="e.g., MED-001" value={iSku} onChange={(e) => setISku(e.target.value)} /></div>
+                <div className="space-y-1.5"><Label htmlFor="item-name">Name <span className="text-red-600">*</span></Label><Input id="item-name" required placeholder="Product or service name" value={iName} onChange={(e) => setIName(e.target.value)} /></div>
                 <div className="grid grid-cols-2 gap-2">
-                  <div className="space-y-1"><Label>Unit</Label><Input value={iUnit} onChange={(e) => setIUnit(e.target.value)} /></div>
-                  <div className="space-y-1"><Label>HSN/SAC</Label><Input value={iHsn} onChange={(e) => setIHsn(e.target.value)} /></div>
+                  <div className="space-y-1.5"><Label htmlFor="item-unit">Unit</Label><Input id="item-unit" value={iUnit} onChange={(e) => setIUnit(e.target.value)} /></div>
+                  <div className="space-y-1.5"><Label htmlFor="item-hsn">HSN/SAC</Label><Input id="item-hsn" value={iHsn} onChange={(e) => setIHsn(e.target.value)} /></div>
                 </div>
                 <div className="grid grid-cols-2 gap-2">
-                  <div className="space-y-1"><Label>Sale Price</Label><Input type="number" step="0.01" value={iPrice} onChange={(e) => setIPrice(e.target.value)} /></div>
-                  <div className="space-y-1"><Label>GST %</Label><Input type="number" step="0.01" value={iTax} onChange={(e) => setITax(e.target.value)} /></div>
+                  <div className="space-y-1.5"><Label htmlFor="item-price">Sale Price (₹)</Label><Input id="item-price" type="number" step="0.01" value={iPrice} onChange={(e) => setIPrice(e.target.value)} /></div>
+                  <div className="space-y-1.5"><Label htmlFor="item-tax">GST %</Label><Input id="item-tax" type="number" step="0.01" value={iTax} onChange={(e) => setITax(e.target.value)} /></div>
                 </div>
                 <Button type="submit" className="w-full" disabled={busy}>Save {itemTerm}</Button>
               </form>
@@ -619,22 +876,30 @@ export function BillingWorkspace({
           </Card>
           <Card className="lg:col-span-2">
             <CardContent className="p-0">
-              <Table>
-                <TableHeader>
-                  <TableRow><TableHead>SKU</TableHead><TableHead>Name</TableHead><TableHead>HSN</TableHead><TableHead>Rate</TableHead><TableHead>Tax</TableHead></TableRow>
-                </TableHeader>
-                <TableBody>
-                  {items.map((it) => (
-                    <TableRow key={it.id}>
-                      <TableCell className="font-mono text-xs">{it.sku}</TableCell>
-                      <TableCell>{it.name}</TableCell>
-                      <TableCell className="font-mono text-xs">{it.hsnSac ?? "—"}</TableCell>
-                      <TableCell>{formatINR(it.salePrice)}</TableCell>
-                      <TableCell>{it.taxRate}%</TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
+              {items.length === 0 ? (
+                <EmptyState
+                  icon={PackagePlus}
+                  title="Your catalog is empty"
+                  description="Add products or services on the left to pick them quickly on bills."
+                />
+              ) : (
+                <Table>
+                  <TableHeader>
+                    <TableRow><TableHead>Code</TableHead><TableHead>Name</TableHead><TableHead>HSN</TableHead><TableHead>Rate</TableHead><TableHead>Tax</TableHead></TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {items.map((it) => (
+                      <TableRow key={it.id}>
+                        <TableCell className="font-mono text-xs">{it.sku}</TableCell>
+                        <TableCell className="font-medium">{it.name}</TableCell>
+                        <TableCell className="font-mono text-xs">{it.hsnSac ?? "—"}</TableCell>
+                        <TableCell>{formatINR(it.salePrice)}</TableCell>
+                        <TableCell>{it.taxRate}%</TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              )}
             </CardContent>
           </Card>
         </div>
@@ -643,49 +908,74 @@ export function BillingWorkspace({
       {tab === "payments" && (
         <div className="grid gap-6 lg:grid-cols-3">
           <Card>
-            <CardHeader><CardTitle>Record Payment</CardTitle></CardHeader>
+            <CardHeader>
+              <CardTitle>Record Payment</CardTitle>
+              <CardDescription>Select an unpaid bill to update its balance.</CardDescription>
+            </CardHeader>
             <CardContent>
               <form onSubmit={handleRecordPayment} className="space-y-3">
-                <div className="space-y-1">
-                  <Label>{invoiceTerm}</Label>
-                  <Select value={payInvId} onChange={(e) => setPayInvId(e.target.value)} required>
-                    <option value="">Select open {invoiceTerm}</option>
-                    {invoices.filter((i) => i.status !== "PAID" && i.status !== "CANCELLED").map((i) => (
+                <div className="space-y-1.5">
+                  <Label htmlFor="pay-inv">{invoiceTerm} <span className="text-red-600">*</span></Label>
+                  <Select
+                    id="pay-inv"
+                    value={payInvId}
+                    onChange={(e) => {
+                      const nextId = e.target.value;
+                      setPayInvId(nextId);
+                      const found = openInvoices.find((i) => i.id === nextId);
+                      if (found) setPayAmt(subMoney(found.grandTotal, found.paidAmount));
+                    }}
+                    required
+                  >
+                    <option value="">Select open {invoiceTerm.toLowerCase()}</option>
+                    {openInvoices.map((i) => (
                       <option key={i.id} value={i.id}>
-                        {i.invoiceNumber} — Bal ₹{(Number(i.grandTotal) - Number(i.paidAmount)).toFixed(2)}
+                        {i.invoiceNumber} — Bal {formatINR(subMoney(i.grandTotal, i.paidAmount))}
                       </option>
                     ))}
                   </Select>
                 </div>
-                <div className="space-y-1"><Label>Amount (₹)</Label><Input type="number" step="0.01" required value={payAmt} onChange={(e) => setPayAmt(e.target.value)} /></div>
-                <div className="space-y-1">
-                  <Label>Mode</Label>
-                  <Select value={payMode} onChange={(e) => setPayMode(e.target.value as "UPI" | "CASH" | "NEFT")}>
+                <div className="space-y-1.5">
+                  <Label htmlFor="pay-amt">Amount Received (₹) <span className="text-red-600">*</span></Label>
+                  <Input id="pay-amt" type="number" step="0.01" min="0.01" required value={payAmt} onChange={(e) => setPayAmt(e.target.value)} />
+                  <p className="text-xs text-slate-500">Auto-fills full remaining balance; edit for partial payment.</p>
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="pay-mode">Payment Method</Label>
+                  <Select id="pay-mode" value={payMode} onChange={(e) => setPayMode(e.target.value as "UPI" | "CASH" | "NEFT")}>
                     <option value="UPI">UPI</option>
                     <option value="CASH">Cash</option>
-                    <option value="NEFT">NEFT / RTGS</option>
+                    <option value="NEFT">Bank Transfer (NEFT / RTGS)</option>
                   </Select>
                 </div>
-                <Button type="submit" className="w-full" disabled={busy}>Record Payment</Button>
+                <Button type="submit" className="w-full" disabled={busy || !payInvId}>Save Payment</Button>
               </form>
             </CardContent>
           </Card>
           <Card className="lg:col-span-2">
             <CardContent className="p-0">
-              <Table>
-                <TableHeader><TableRow><TableHead>Receipt</TableHead><TableHead>{partyTerm}</TableHead><TableHead>Mode</TableHead><TableHead>Amount</TableHead><TableHead>Date</TableHead></TableRow></TableHeader>
-                <TableBody>
-                  {payments.map((p) => (
-                    <TableRow key={p.id}>
-                      <TableCell className="font-mono text-xs">{p.paymentNumber}</TableCell>
-                      <TableCell>{p.partyName}</TableCell>
-                      <TableCell><Badge variant="secondary">{p.mode}</Badge></TableCell>
-                      <TableCell className="font-semibold text-emerald-700">{formatINR(p.amount)}</TableCell>
-                      <TableCell className="text-xs text-slate-500">{formatDateShort(p.paymentDate)}</TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
+              {payments.length === 0 ? (
+                <EmptyState
+                  icon={CreditCard}
+                  title="No payments recorded yet"
+                  description="When a customer pays a finalized bill, record it here to track balances."
+                />
+              ) : (
+                <Table>
+                  <TableHeader><TableRow><TableHead>Receipt</TableHead><TableHead>{partyTerm}</TableHead><TableHead>Method</TableHead><TableHead>Amount</TableHead><TableHead>Date</TableHead></TableRow></TableHeader>
+                  <TableBody>
+                    {payments.map((p) => (
+                      <TableRow key={p.id}>
+                        <TableCell className="font-mono text-xs">{p.paymentNumber}</TableCell>
+                        <TableCell className="font-medium">{p.partyName}</TableCell>
+                        <TableCell><Badge variant="secondary">{p.mode}</Badge></TableCell>
+                        <TableCell className="font-semibold text-emerald-700">{formatINR(p.amount)}</TableCell>
+                        <TableCell className="text-xs text-slate-600">{formatDateShort(p.paymentDate)}</TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              )}
             </CardContent>
           </Card>
         </div>

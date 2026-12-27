@@ -87,7 +87,7 @@ export function verifySlhAnchor(
 
 /**
  * Format outbound webhook header `X-OBAF-Sig-PQC`.
- * Combines timestamp-bound SHA3-256 HMAC with tenant hybrid signature envelope (base64url).
+ * Combines timestamp-bound HMAC-SHA256 with tenant hybrid Ed25519 + ML-DSA-65 signature (base64url).
  */
 export function formatWebhookSignatureHeader(
   rawBody: string,

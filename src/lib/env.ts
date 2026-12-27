@@ -1,5 +1,9 @@
 import { z } from "zod";
 
+const DEV_MASTER_KEY_HEX =
+  "0baf0baf0baf0baf0baf0baf0baf0baf0baf0baf0baf0baf0baf0baf0baf0baf";
+const ALL_ZERO_KEY_HEX = "0".repeat(64);
+
 const envSchema = z.object({
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
   APP_URL: z.string().url().default("http://localhost:3000"),
@@ -11,6 +15,21 @@ const envSchema = z.object({
     .min(1)
     .default("mysql://obaf:obaf_dev_password@127.0.0.1:3306/obaf_db"),
   DB_POOL_MAX: z.coerce.number().int().min(1).max(100).default(5),
+  DB_SSL: z
+    .enum(["true", "false", "1", "0", ""])
+    .optional()
+    .default("false")
+    .transform((v) => v === "true" || v === "1"),
+  DB_SSL_REJECT_UNAUTHORIZED: z
+    .enum(["true", "false", "1", "0", ""])
+    .optional()
+    .default("true")
+    .transform((v) => v !== "false" && v !== "0"),
+  TRUST_PROXY_HEADERS: z
+    .enum(["true", "false", "1", "0", ""])
+    .optional()
+    .default("false")
+    .transform((v) => v === "true" || v === "1"),
   BETTER_AUTH_SECRET: z.string().min(16).optional(),
   BETTER_AUTH_URL: z.string().url().optional(),
   OBAF_MASTER_KEY_HEX: z.string().optional(),
@@ -35,7 +54,11 @@ const envSchema = z.object({
     .transform((v) => v === "true" || v === "1"),
   WHATSAPP_META_ACCESS_TOKEN: z.string().optional().default(""),
   WHATSAPP_META_PHONE_NUMBER_ID: z.string().optional().default(""),
-  WHATSAPP_META_API_VERSION: z.string().optional().default("v21.0"),
+  WHATSAPP_META_API_VERSION: z
+    .string()
+    .regex(/^v\d+\.\d+$/, "WHATSAPP_META_API_VERSION must match vXX.Y")
+    .optional()
+    .default("v21.0"),
 });
 
 export type ObafEnv = z.infer<typeof envSchema>;
@@ -57,6 +80,10 @@ export function getEnv(): ObafEnv {
       "DEPLOYMENT_MODE=single_tenant requires LOCKED_TENANT_ID to be configured.",
     );
   }
+  // Fail closed in production when DATABASE_URL is omitted (never fall back to dev credentials)
+  if (parsed.data.NODE_ENV === "production" && !process.env.DATABASE_URL?.trim()) {
+    throw new Error("DATABASE_URL is mandatory in production mode.");
+  }
   cachedEnv = parsed.data;
   return parsed.data;
 }
@@ -65,26 +92,39 @@ export function resetEnvCache() {
   cachedEnv = null;
 }
 
+export function isLocalUrl(url: string): boolean {
+  try {
+    const u = new URL(url);
+    return u.hostname === "localhost" || u.hostname === "127.0.0.1" || u.hostname === "::1";
+  } catch {
+    return false;
+  }
+}
+
 export function getMasterKeyBytes(): Buffer {
-  const hex = process.env.OBAF_MASTER_KEY_HEX?.trim();
+  const hex = process.env.OBAF_MASTER_KEY_HEX?.trim().toLowerCase();
   if (hex) {
-    if (!/^[0-9a-fA-F]{64,}$/.test(hex)) {
+    if (!/^[0-9a-f]{64}$/.test(hex)) {
       throw new Error(
-        "OBAF_MASTER_KEY_HEX must be at least 64 hex characters (32 bytes).",
+        "OBAF_MASTER_KEY_HEX must be exactly 64 hex characters (32 bytes).",
       );
     }
-    return Buffer.from(hex.slice(0, 64), "hex");
+    if (
+      process.env.NODE_ENV === "production" &&
+      (hex === DEV_MASTER_KEY_HEX || hex === ALL_ZERO_KEY_HEX)
+    ) {
+      throw new Error(
+        "OBAF_MASTER_KEY_HEX must not use the dev fallback or all-zero value in production.",
+      );
+    }
+    return Buffer.from(hex, "hex");
   }
   if (process.env.NODE_ENV === "production") {
     throw new Error(
       "OBAF_MASTER_KEY_HEX is mandatory in production mode. Never run production without a master key.",
     );
   }
-  // Deterministic non-secret dev/test fallback derived strictly when NODE_ENV !== 'production'
-  return Buffer.from(
-    "0baf0baf0baf0baf0baf0baf0baf0baf0baf0baf0baf0baf0baf0baf0baf0baf",
-    "hex",
-  );
+  return Buffer.from(DEV_MASTER_KEY_HEX, "hex");
 }
 
 export function getBetterAuthSecret(): string {

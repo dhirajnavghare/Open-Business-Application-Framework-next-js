@@ -3,7 +3,7 @@ import { redirect } from "next/navigation";
 import { and, eq } from "drizzle-orm";
 import { auth } from "@/lib/auth";
 import { db } from "@/db";
-import { member, tenants } from "@/db/schema";
+import { member, modPortalAccessLinks, tenants } from "@/db/schema";
 import {
   getCachedTenantBlueprint,
   getTenantEnabledModulesDirect,
@@ -35,6 +35,46 @@ const ROLE_PERMISSIONS: Record<string, Set<ModulePermission>> = {
   portal_client: new Set(["portal", "read"]),
 };
 
+export function hasRolePermission(role: string, permission: ModulePermission): boolean {
+  return ROLE_PERMISSIONS[role]?.has(permission) ?? false;
+}
+
+export type PortalAccessScope = {
+  id: string;
+  partyId: string;
+  displayName: string;
+  canViewBilling: boolean;
+  canViewInventory: boolean;
+  canViewUnits: boolean;
+  canViewLogistics: boolean;
+};
+
+export async function getActivePortalLink(
+  tenantId: string,
+  userId: string,
+): Promise<PortalAccessScope | null> {
+  const [row] = await db
+    .select({
+      id: modPortalAccessLinks.id,
+      partyId: modPortalAccessLinks.partyId,
+      displayName: modPortalAccessLinks.displayName,
+      canViewBilling: modPortalAccessLinks.canViewBilling,
+      canViewInventory: modPortalAccessLinks.canViewInventory,
+      canViewUnits: modPortalAccessLinks.canViewUnits,
+      canViewLogistics: modPortalAccessLinks.canViewLogistics,
+    })
+    .from(modPortalAccessLinks)
+    .where(
+      and(
+        eq(modPortalAccessLinks.tenantId, tenantId),
+        eq(modPortalAccessLinks.userId, userId),
+        eq(modPortalAccessLinks.active, true),
+      ),
+    )
+    .limit(1);
+  return row ?? null;
+}
+
 export type ActionContext = {
   userId: string;
   userEmail: string;
@@ -43,6 +83,7 @@ export type ActionContext = {
   tenantId: string;
   tenantRole: ObafRole;
   isPlatformAdmin: boolean;
+  portalScope: PortalAccessScope | null;
   ipAddress: string | null;
   userAgent: string | null;
 };
@@ -64,6 +105,18 @@ export async function getRequestSession() {
   return { session, headers: hdrs };
 }
 
+function getClientIp(hdrs: Headers): string | null {
+  const env = getEnv();
+  if (env.TRUST_PROXY_HEADERS) {
+    return (
+      hdrs.get("x-forwarded-for")?.split(",")[0]?.trim() ??
+      hdrs.get("x-real-ip") ??
+      null
+    );
+  }
+  return hdrs.get("x-real-ip") ?? hdrs.get("x-forwarded-for")?.split(",")[0]?.trim() ?? null;
+}
+
 export async function resolveActiveTenantId(
   session: Awaited<ReturnType<typeof auth.api.getSession>>,
   hdrs: Headers,
@@ -73,10 +126,8 @@ export async function resolveActiveTenantId(
     return env.LOCKED_TENANT_ID;
   }
 
-  const proxyTenantId = hdrs.get("x-obaf-tenant-id");
-  if (proxyTenantId) return proxyTenantId;
-
-  const host = hdrs.get("x-forwarded-host") ?? hdrs.get("host") ?? "";
+  // Only accept proxy-injected x-obaf-tenant-id in single_tenant mode (proxy.ts strips it otherwise)
+  const host = (env.TRUST_PROXY_HEADERS ? hdrs.get("x-forwarded-host") : null) ?? hdrs.get("host") ?? "";
   const domainTenantId = await resolveTenantIdByDomain(host);
   if (domainTenantId) return domainTenantId;
 
@@ -95,10 +146,13 @@ export async function resolveActiveTenantId(
   return null;
 }
 
+function isStrictPlatformAdmin(globalRole: string): boolean {
+  // Strictly `platform_admin` — never alias general `admin` to cross-tenant superadmin!
+  return globalRole === "platform_admin";
+}
+
 /**
  * Gate 4: Mandatory DAL guard at the top of EVERY Server Action and Route Handler.
- * Enforces: authentication, tenant membership, RBAC permission, active module enablement,
- * and DB/LRU sliding-window rate limiting.
  */
 export async function requireActionContext(options?: {
   moduleKey?: ModuleKey;
@@ -113,21 +167,18 @@ export async function requireActionContext(options?: {
     throw new ObafGuardError("UNAUTHORIZED", "Authentication required.", 401);
   }
 
-  const ipAddress =
-    hdrs.get("x-forwarded-for")?.split(",")[0]?.trim() ??
-    hdrs.get("x-real-ip") ??
-    null;
+  const ipAddress = getClientIp(hdrs);
   const userAgent = hdrs.get("user-agent") ?? null;
 
   const globalRole = String((session.user as { role?: string }).role ?? "user");
-  const isPlatformAdmin = globalRole === "platform_admin" || globalRole === "admin";
+  const isPlatformAdmin = isStrictPlatformAdmin(globalRole);
 
   const tenantId = await resolveActiveTenantId(session, hdrs);
   if (!tenantId) {
-    throw new ObafGuardError("TENANT_MISSING", "No active tenant workspace selected.", 403);
+    throw new ObafGuardError("TENANT_MISSING", "Access denied.", 403);
   }
 
-  // Verify tenant exists & is ACTIVE
+  // Always verify live tenant status (never rely on cached blueprint for suspension)
   const [tenantRow] = await db
     .select({ id: tenants.id, status: tenants.status })
     .from(tenants)
@@ -135,10 +186,9 @@ export async function requireActionContext(options?: {
     .limit(1);
 
   if (!tenantRow || tenantRow.status !== "ACTIVE") {
-    throw new ObafGuardError("FORBIDDEN", "Tenant workspace is inactive or missing.", 403);
+    throw new ObafGuardError("FORBIDDEN", "Access denied.", 403);
   }
 
-  // Verify tenant membership unless platform admin
   let tenantRole: ObafRole = isPlatformAdmin ? "platform_admin" : "member";
   if (!isPlatformAdmin) {
     const [m] = await db
@@ -147,37 +197,38 @@ export async function requireActionContext(options?: {
       .where(and(eq(member.organizationId, tenantId), eq(member.userId, session.user.id)))
       .limit(1);
     if (!m) {
-      throw new ObafGuardError(
-        "FORBIDDEN",
-        "Cross-tenant access denied: user does not belong to this tenant.",
-        403,
-      );
+      throw new ObafGuardError("FORBIDDEN", "Access denied.", 403);
     }
     tenantRole = (m.role as ObafRole) ?? "member";
   }
 
-  // Portal client restriction
-  if (tenantRole === "portal_client" && !options?.allowPortal && options?.moduleKey !== "client_portal") {
-    throw new ObafGuardError(
-      "FORBIDDEN",
-      "Portal users can only access the client portal module.",
-      403,
-    );
-  }
-
-  // RBAC permission check
-  if (options?.permission) {
-    const perms = ROLE_PERMISSIONS[tenantRole] ?? new Set<ModulePermission>();
-    if (!perms.has(options.permission)) {
+  let portalScope: PortalAccessScope | null = null;
+  if (tenantRole === "portal_client") {
+    if (!options?.allowPortal && options?.moduleKey !== "client_portal") {
       throw new ObafGuardError(
         "FORBIDDEN",
-        `Role "${tenantRole}" lacks required permission "${options.permission}".`,
+        "Portal users can only access the client portal module.",
+        403,
+      );
+    }
+    portalScope = await getActivePortalLink(tenantId, session.user.id);
+    if (!portalScope) {
+      throw new ObafGuardError(
+        "FORBIDDEN",
+        "No active portal party link is assigned to this account.",
         403,
       );
     }
   }
 
-  // Rate limiting (sliding window, DB + LRU, zero Redis)
+  if (options?.permission && !hasRolePermission(tenantRole, options.permission)) {
+    throw new ObafGuardError(
+      "FORBIDDEN",
+      `Role "${tenantRole}" lacks required permission "${options.permission}".`,
+      403,
+    );
+  }
+
   if (options?.rateLimitBucket) {
     const rl = await checkRateLimit({
       bucketKey: `${tenantId}:${session.user.id}:${options.rateLimitBucket}`,
@@ -193,7 +244,6 @@ export async function requireActionContext(options?: {
     }
   }
 
-  // Live DB module check (uncached for immediate enforcement after toggle)
   if (options?.moduleKey) {
     const enabled = await getTenantEnabledModulesDirect(tenantId);
     if (!enabled.has(options.moduleKey)) {
@@ -213,6 +263,7 @@ export async function requireActionContext(options?: {
     tenantId,
     tenantRole,
     isPlatformAdmin,
+    portalScope,
     ipAddress,
     userAgent,
   };
@@ -230,41 +281,52 @@ export async function requirePlatformAdmin(): Promise<{
     redirect("/login");
   }
   const role = String((session.user as { role?: string }).role ?? "user");
-  if (role !== "platform_admin" && role !== "admin") {
-    throw new ObafGuardError("FORBIDDEN", "Platform Admin privileges required.", 403);
+  if (!isStrictPlatformAdmin(role)) {
+    redirect("/dashboard");
   }
   return {
     userId: session.user.id,
     userEmail: session.user.email,
     userName: session.user.name,
-    ipAddress: hdrs.get("x-forwarded-for")?.split(",")[0]?.trim() ?? hdrs.get("x-real-ip") ?? null,
+    ipAddress: getClientIp(hdrs),
     userAgent: hdrs.get("user-agent") ?? null,
   };
 }
 
-export async function requirePlatformAdminAction() {
+export async function requirePlatformAdminAction(rateLimitBucket = "platform-admin") {
   const { session, headers: hdrs } = await getRequestSession();
   if (!session?.user) {
     throw new ObafGuardError("UNAUTHORIZED", "Authentication required.", 401);
   }
   const role = String((session.user as { role?: string }).role ?? "user");
-  if (role !== "platform_admin" && role !== "admin") {
+  if (!isStrictPlatformAdmin(role)) {
     throw new ObafGuardError("FORBIDDEN", "Platform Admin privileges required.", 403);
+  }
+  const rl = await checkRateLimit({
+    bucketKey: `pa:${session.user.id}:${rateLimitBucket}`,
+    limit: 60,
+    windowMs: 60_000,
+  });
+  if (!rl.allowed) {
+    throw new ObafGuardError("RATE_LIMITED", "Too many admin requests.", 429);
   }
   return {
     userId: session.user.id,
     userEmail: session.user.email,
     userName: session.user.name,
-    ipAddress: hdrs.get("x-forwarded-for")?.split(",")[0]?.trim() ?? hdrs.get("x-real-ip") ?? null,
+    ipAddress: getClientIp(hdrs),
     userAgent: hdrs.get("user-agent") ?? null,
   };
 }
 
 /**
- * Gate 3: Module Layout Guard for Next.js App Router layouts & Server Component pages.
- * Redirects unauthenticated users to /login and blocks disabled modules cleanly.
+ * Gate 3: Module Layout Guard for App Router layouts & Server Component pages.
+ * Enforces live tenant ACTIVE status, membership, portal_client restriction, and module enablement.
  */
-export async function requireModule(moduleKey: ModuleKey): Promise<{
+export async function requireModule(
+  moduleKey: ModuleKey,
+  options?: { allowPortal?: boolean },
+): Promise<{
   ctx: ActionContext;
   blueprint: TenantBlueprint;
 }> {
@@ -272,24 +334,29 @@ export async function requireModule(moduleKey: ModuleKey): Promise<{
   if (!session?.user) {
     redirect("/login");
   }
+  const globalRole = String((session.user as { role?: string }).role ?? "user");
+  const isPlatformAdmin = isStrictPlatformAdmin(globalRole);
+
   const tenantId = await resolveActiveTenantId(session, hdrs);
   if (!tenantId) {
-    const role = String((session.user as { role?: string }).role ?? "user");
-    if (role === "platform_admin" || role === "admin") {
-      redirect("/platform-admin");
-    }
+    if (isPlatformAdmin) redirect("/platform-admin");
+    redirect("/login");
+  }
+
+  // Live DB check so suspension takes effect immediately (not delayed by blueprint cache)
+  const [liveTenant] = await db
+    .select({ status: tenants.status })
+    .from(tenants)
+    .where(eq(tenants.id, tenantId))
+    .limit(1);
+  if (!liveTenant || liveTenant.status !== "ACTIVE") {
     redirect("/login");
   }
 
   const blueprint = await getCachedTenantBlueprint(tenantId);
-  if (!blueprint || blueprint.status !== "ACTIVE") {
-    redirect("/login");
-  }
+  if (!blueprint) redirect("/login");
 
-  const globalRole = String((session.user as { role?: string }).role ?? "user");
-  const isPlatformAdmin = globalRole === "platform_admin" || globalRole === "admin";
   let tenantRole: ObafRole = isPlatformAdmin ? "platform_admin" : "member";
-
   if (!isPlatformAdmin) {
     const [m] = await db
       .select({ role: member.role })
@@ -298,6 +365,17 @@ export async function requireModule(moduleKey: ModuleKey): Promise<{
       .limit(1);
     if (!m) redirect("/login");
     tenantRole = (m.role as ObafRole) ?? "member";
+  }
+
+  let portalScope: PortalAccessScope | null = null;
+  if (tenantRole === "portal_client") {
+    if (!options?.allowPortal && moduleKey !== "client_portal") {
+      redirect("/portal");
+    }
+    portalScope = await getActivePortalLink(tenantId, session.user.id);
+    if (!portalScope) {
+      redirect("/module-disabled?module=client_portal");
+    }
   }
 
   const enabled = await getTenantEnabledModulesDirect(tenantId);
@@ -314,7 +392,8 @@ export async function requireModule(moduleKey: ModuleKey): Promise<{
       tenantId,
       tenantRole,
       isPlatformAdmin,
-      ipAddress: hdrs.get("x-forwarded-for")?.split(",")[0]?.trim() ?? null,
+      portalScope,
+      ipAddress: getClientIp(hdrs),
       userAgent: hdrs.get("user-agent") ?? null,
     },
     blueprint,
@@ -327,17 +406,27 @@ export async function requireAuthenticatedTenant(): Promise<{
 }> {
   const { session, headers: hdrs } = await getRequestSession();
   if (!session?.user) redirect("/login");
+
+  const globalRole = String((session.user as { role?: string }).role ?? "user");
+  const isPlatformAdmin = isStrictPlatformAdmin(globalRole);
   const tenantId = await resolveActiveTenantId(session, hdrs);
   if (!tenantId) {
-    const role = String((session.user as { role?: string }).role ?? "user");
-    if (role === "platform_admin" || role === "admin") redirect("/platform-admin");
+    if (isPlatformAdmin) redirect("/platform-admin");
     redirect("/login");
   }
+
+  const [liveTenant] = await db
+    .select({ status: tenants.status })
+    .from(tenants)
+    .where(eq(tenants.id, tenantId))
+    .limit(1);
+  if (!liveTenant || liveTenant.status !== "ACTIVE") {
+    redirect("/login");
+  }
+
   const blueprint = await getCachedTenantBlueprint(tenantId);
   if (!blueprint) redirect("/login");
 
-  const globalRole = String((session.user as { role?: string }).role ?? "user");
-  const isPlatformAdmin = globalRole === "platform_admin" || globalRole === "admin";
   let tenantRole: ObafRole = isPlatformAdmin ? "platform_admin" : "member";
   if (!isPlatformAdmin) {
     const [m] = await db
@@ -349,6 +438,11 @@ export async function requireAuthenticatedTenant(): Promise<{
     tenantRole = (m.role as ObafRole) ?? "member";
   }
 
+  const portalScope =
+    tenantRole === "portal_client"
+      ? await getActivePortalLink(tenantId, session.user.id)
+      : null;
+
   return {
     ctx: {
       userId: session.user.id,
@@ -358,7 +452,8 @@ export async function requireAuthenticatedTenant(): Promise<{
       tenantId,
       tenantRole,
       isPlatformAdmin,
-      ipAddress: hdrs.get("x-forwarded-for")?.split(",")[0]?.trim() ?? null,
+      portalScope,
+      ipAddress: getClientIp(hdrs),
       userAgent: hdrs.get("user-agent") ?? null,
     },
     blueprint,

@@ -14,15 +14,17 @@ import {
   modLogisticsPods,
   modLogisticsTripExpenses,
   modLogisticsVehicles,
+  tenantModules,
   tenantProfiles,
 } from "@/db/schema";
 import { requireActionContext } from "@/core/security/guard";
 import { getNextDocumentNumber } from "@/core/sequences/next-number";
 import { emitHook } from "@/core/hooks/registry";
-import { ensureAllModuleHooksRegistered } from "@/core/hooks/bootstrap";
+import { dispatchTenantWebhooks } from "@/core/webhooks/dispatcher";
 import { signCheckpointWithPlatform } from "@/core/crypto";
 import { appendAuditLog } from "@/core/audit/chain";
 import { addMoney, addQty, toMoneyString, toQtyString } from "@/lib/decimal";
+import { parseLogisticsConfig } from "./config";
 
 const createLrSchema = z
   .object({
@@ -32,12 +34,12 @@ const createLrSchema = z
     destinationCity: z.string().min(2).max(100),
     paymentType: z.enum(["PAID", "TO_PAY", "TBB"]).default("TO_PAY"),
     descriptionOfGoods: z.string().min(2).max(240),
-    packagesCount: z.coerce.number().int().min(1).default(1),
-    actualWeightKg: z.coerce.number().positive(),
-    chargedWeightKg: z.coerce.number().positive(),
-    freightAmount: z.coerce.number().min(0),
-    hamaliAmount: z.coerce.number().min(0).default(0),
-    docketCharge: z.coerce.number().min(0).default(50),
+    packagesCount: z.coerce.number().int().min(1).max(100_000).default(1),
+    actualWeightKg: z.coerce.number().positive().max(1_000_000),
+    chargedWeightKg: z.coerce.number().positive().max(1_000_000),
+    freightAmount: z.coerce.number().min(0).max(100_000_000),
+    hamaliAmount: z.coerce.number().min(0).max(10_000_000).default(0),
+    docketCharge: z.coerce.number().min(0).max(10_000_000).optional(),
   })
   .strict();
 
@@ -48,26 +50,54 @@ export async function createLrAction(raw: unknown) {
     rateLimitBucket: "logistics:lr",
   });
   const input = createLrSchema.parse(raw);
-  const totalFreight = addMoney(
-    addMoney(input.freightAmount, input.hamaliAmount),
-    input.docketCharge,
-  );
 
   const res = await db.transaction(async (tx) => {
+    const [modRow] = await tx
+      .select({ configJson: tenantModules.configJson })
+      .from(tenantModules)
+      .where(and(eq(tenantModules.tenantId, ctx.tenantId), eq(tenantModules.moduleKey, "logistics_lr")))
+      .limit(1);
+    const logCfg = parseLogisticsConfig(modRow?.configJson);
+
+    // Strictly verify BOTH consignor and consignee belong to ctx.tenantId
+    const [consignor] = await tx
+      .select({ id: coreParties.id, name: coreParties.name })
+      .from(coreParties)
+      .where(and(eq(coreParties.id, input.consignorId), eq(coreParties.tenantId, ctx.tenantId)))
+      .limit(1);
+    if (!consignor) throw new Error("Consignor not found in current tenant.");
+
+    const [consignee] = await tx
+      .select({ id: coreParties.id, name: coreParties.name })
+      .from(coreParties)
+      .where(and(eq(coreParties.id, input.consigneeId), eq(coreParties.tenantId, ctx.tenantId)))
+      .limit(1);
+    if (!consignee) throw new Error("Consignee not found in current tenant.");
+
+    const docketCharge = input.docketCharge ?? logCfg.defaultDocketCharge ?? 50;
+    const totalFreight = addMoney(
+      addMoney(input.freightAmount, input.hamaliAmount),
+      docketCharge,
+    );
+
     const lrNumber = await getNextDocumentNumber(ctx.tenantId, "LR", tx);
     const lrId = nodeCrypto.randomUUID();
-    const now = new Date();
+    const now = new Date(Math.floor(Date.now()));
 
-    const [profile] = await tx.select({ legalName: tenantProfiles.legalName }).from(tenantProfiles).where(eq(tenantProfiles.tenantId, ctx.tenantId)).limit(1);
-    const [consignee] = await tx.select({ name: coreParties.name }).from(coreParties).where(eq(coreParties.id, input.consigneeId)).limit(1);
+    const [profile] = await tx
+      .select({ legalName: tenantProfiles.legalName })
+      .from(tenantProfiles)
+      .where(eq(tenantProfiles.tenantId, ctx.tenantId))
+      .limit(1);
 
     const docId = `LR-${nodeCrypto.randomBytes(7).toString("hex").toUpperCase()}`;
     const sigPayload = {
       currency: "INR",
       docId,
       docType: "LR",
+      issuedAt: now.toISOString(),
       issuerName: profile?.legalName ?? "OBAF Transport",
-      recipientName: consignee?.name ?? "Consignee",
+      recipientName: consignee.name,
       refId: lrId,
       refNumber: lrNumber,
       tenantId: ctx.tenantId,
@@ -97,8 +127,8 @@ export async function createLrAction(raw: unknown) {
       id: lrId,
       tenantId: ctx.tenantId,
       lrNumber,
-      consignorId: input.consignorId,
-      consigneeId: input.consigneeId,
+      consignorId: consignor.id,
+      consigneeId: consignee.id,
       originCity: input.originCity,
       destinationCity: input.destinationCity,
       paymentType: input.paymentType,
@@ -108,7 +138,7 @@ export async function createLrAction(raw: unknown) {
       chargedWeightKg: toQtyString(input.chargedWeightKg),
       freightAmount: toMoneyString(input.freightAmount),
       hamaliAmount: toMoneyString(input.hamaliAmount),
-      docketCharge: toMoneyString(input.docketCharge),
+      docketCharge: toMoneyString(docketCharge),
       totalFreight,
       status: "BOOKED",
       docSignatureId: docId,
@@ -125,6 +155,8 @@ export async function createLrAction(raw: unknown) {
         action: "lr.created",
         resourceType: "mod_logistics_lr",
         resourceId: lrId,
+        ipAddress: ctx.ipAddress,
+        userAgent: ctx.userAgent,
         payload: { lrNumber, totalFreight, paymentType: input.paymentType, docId },
       },
       tx,
@@ -141,7 +173,7 @@ const createVehicleSchema = z
   .object({
     regNumber: z.string().min(4).max(32),
     vehicleType: z.string().min(2).max(48),
-    capacityTon: z.coerce.number().positive(),
+    capacityTon: z.coerce.number().positive().max(200),
     driverName: z.string().max(120).optional().default(""),
     driverPhone: z.string().max(32).optional().default(""),
   })
@@ -155,15 +187,31 @@ export async function createVehicleAction(raw: unknown) {
   });
   const input = createVehicleSchema.parse(raw);
   const id = nodeCrypto.randomUUID();
-  await db.insert(modLogisticsVehicles).values({
-    id,
-    tenantId: ctx.tenantId,
-    regNumber: input.regNumber.toUpperCase(),
-    vehicleType: input.vehicleType,
-    capacityTon: toQtyString(input.capacityTon),
-    driverName: input.driverName || null,
-    driverPhone: input.driverPhone || null,
-    active: true,
+  await db.transaction(async (tx) => {
+    await tx.insert(modLogisticsVehicles).values({
+      id,
+      tenantId: ctx.tenantId,
+      regNumber: input.regNumber.toUpperCase(),
+      vehicleType: input.vehicleType,
+      capacityTon: toQtyString(input.capacityTon),
+      driverName: input.driverName || null,
+      driverPhone: input.driverPhone || null,
+      active: true,
+    });
+    await appendAuditLog(
+      {
+        tenantId: ctx.tenantId,
+        actorUserId: ctx.userId,
+        actorRole: ctx.tenantRole,
+        action: "logistics.vehicle_created",
+        resourceType: "mod_logistics_vehicle",
+        resourceId: id,
+        ipAddress: ctx.ipAddress,
+        userAgent: ctx.userAgent,
+        payload: { regNumber: input.regNumber.toUpperCase() },
+      },
+      tx,
+    );
   });
   revalidatePath("/logistics");
   return { ok: true, id };
@@ -174,7 +222,7 @@ const createManifestSchema = z
     vehicleId: z.string().uuid().optional().nullable(),
     originHub: z.string().min(2).max(100),
     destinationHub: z.string().min(2).max(100),
-    lrIds: z.array(z.string().uuid()).min(1),
+    lrIds: z.array(z.string().uuid()).min(1).max(200),
   })
   .strict();
 
@@ -187,11 +235,36 @@ export async function createManifestAction(raw: unknown) {
   const input = createManifestSchema.parse(raw);
 
   const res = await db.transaction(async (tx) => {
+    const [modRow] = await tx
+      .select({ configJson: tenantModules.configJson })
+      .from(tenantModules)
+      .where(and(eq(tenantModules.tenantId, ctx.tenantId), eq(tenantModules.moduleKey, "logistics_lr")))
+      .limit(1);
+    if (!parseLogisticsConfig(modRow?.configJson).enablePtlManifests) {
+      throw new Error("PTL loading manifests are disabled for this tenant.");
+    }
+
+    if (input.vehicleId) {
+      const [veh] = await tx
+        .select({ id: modLogisticsVehicles.id })
+        .from(modLogisticsVehicles)
+        .where(and(eq(modLogisticsVehicles.id, input.vehicleId), eq(modLogisticsVehicles.tenantId, ctx.tenantId)))
+        .limit(1);
+      if (!veh) throw new Error("Vehicle not found in current tenant.");
+    }
+
     const lrs = await tx
       .select()
       .from(modLogisticsLrs)
-      .where(and(eq(modLogisticsLrs.tenantId, ctx.tenantId), inArray(modLogisticsLrs.id, input.lrIds)));
-    if (lrs.length === 0) throw new Error("No valid LRs selected.");
+      .where(
+        and(
+          eq(modLogisticsLrs.tenantId, ctx.tenantId),
+          inArray(modLogisticsLrs.id, input.lrIds),
+          eq(modLogisticsLrs.status, "BOOKED"),
+        ),
+      )
+      .for("update");
+    if (lrs.length === 0) throw new Error("No valid BOOKED LRs selected.");
 
     const manifestNumber = await getNextDocumentNumber(ctx.tenantId, "MANIFEST", tx);
     const manifestId = nodeCrypto.randomUUID();
@@ -235,6 +308,21 @@ export async function createManifestAction(raw: unknown) {
         .where(eq(modLogisticsLrs.id, lr.id));
     }
 
+    await appendAuditLog(
+      {
+        tenantId: ctx.tenantId,
+        actorUserId: ctx.userId,
+        actorRole: ctx.tenantRole,
+        action: "logistics.manifest_dispatched",
+        resourceType: "mod_logistics_manifest",
+        resourceId: manifestId,
+        ipAddress: ctx.ipAddress,
+        userAgent: ctx.userAgent,
+        payload: { manifestNumber, lrCount: lrs.length, totalToPay },
+      },
+      tx,
+    );
+
     return { ok: true, manifestId, manifestNumber, totalToPayExpected: totalToPay };
   });
 
@@ -242,20 +330,69 @@ export async function createManifestAction(raw: unknown) {
   return res;
 }
 
+const reconcileSchema = z
+  .object({
+    manifestId: z.string().uuid(),
+    collectedAmount: z.coerce.number().min(0).max(100_000_000),
+  })
+  .strict();
+
 export async function reconcileManifestCashAction(manifestId: string, collectedAmount: number) {
   const ctx = await requireActionContext({
     moduleKey: "logistics_lr",
     permission: "write",
     rateLimitBucket: "logistics:reconcile",
   });
-  await db
-    .update(modLogisticsManifests)
-    .set({
-      totalToPayCollected: toMoneyString(collectedAmount),
-      status: "RECONCILED",
-      updatedAt: new Date(),
-    })
-    .where(and(eq(modLogisticsManifests.id, manifestId), eq(modLogisticsManifests.tenantId, ctx.tenantId)));
+  const input = reconcileSchema.parse({ manifestId, collectedAmount });
+
+  await db.transaction(async (tx) => {
+    const [modRow] = await tx
+      .select({ configJson: tenantModules.configJson })
+      .from(tenantModules)
+      .where(and(eq(tenantModules.tenantId, ctx.tenantId), eq(tenantModules.moduleKey, "logistics_lr")))
+      .limit(1);
+    if (!parseLogisticsConfig(modRow?.configJson).enableToPayReconciliation) {
+      throw new Error("To-Pay cash reconciliation is disabled for this tenant.");
+    }
+
+    const [mnf] = await tx
+      .select()
+      .from(modLogisticsManifests)
+      .where(and(eq(modLogisticsManifests.id, input.manifestId), eq(modLogisticsManifests.tenantId, ctx.tenantId)))
+      .limit(1)
+      .for("update");
+    if (!mnf) throw new Error("Manifest not found.");
+    if (mnf.status === "RECONCILED") {
+      throw new Error(`Manifest ${mnf.manifestNumber} is already reconciled.`);
+    }
+
+    const collectedStr = toMoneyString(input.collectedAmount);
+    const now = new Date();
+    await tx
+      .update(modLogisticsManifests)
+      .set({ totalToPayCollected: collectedStr, status: "RECONCILED", updatedAt: now })
+      .where(eq(modLogisticsManifests.id, mnf.id));
+    await tx
+      .update(modLogisticsManifestItems)
+      .set({ reconciledAt: now })
+      .where(and(eq(modLogisticsManifestItems.manifestId, mnf.id), eq(modLogisticsManifestItems.tenantId, ctx.tenantId)));
+
+    await appendAuditLog(
+      {
+        tenantId: ctx.tenantId,
+        actorUserId: ctx.userId,
+        actorRole: ctx.tenantRole,
+        action: "logistics.manifest_reconciled",
+        resourceType: "mod_logistics_manifest",
+        resourceId: mnf.id,
+        ipAddress: ctx.ipAddress,
+        userAgent: ctx.userAgent,
+        payload: { manifestNumber: mnf.manifestNumber, collected: collectedStr, expected: mnf.totalToPayExpected },
+      },
+      tx,
+    );
+  });
+
   revalidatePath("/logistics");
   return { ok: true };
 }
@@ -265,7 +402,7 @@ const tripExpenseSchema = z
     manifestId: z.string().uuid().optional().nullable(),
     vehicleId: z.string().uuid().optional().nullable(),
     expenseType: z.enum(["DIESEL", "TOLL", "DRIVER_BHATTA", "REPAIR", "LOADING", "MISC"]),
-    amount: z.coerce.number().positive(),
+    amount: z.coerce.number().positive().max(10_000_000),
     location: z.string().max(120).optional().default(""),
     notes: z.string().max(400).optional().default(""),
     idempotencyKey: z.string().min(8).max(128),
@@ -280,7 +417,23 @@ export async function logTripExpenseAction(raw: unknown) {
   });
   const input = tripExpenseSchema.parse(raw);
 
-  // Idempotent upsert so offline PWA retries never duplicate driver bhatta / diesel logs!
+  if (input.manifestId) {
+    const [m] = await db
+      .select({ id: modLogisticsManifests.id })
+      .from(modLogisticsManifests)
+      .where(and(eq(modLogisticsManifests.id, input.manifestId), eq(modLogisticsManifests.tenantId, ctx.tenantId)))
+      .limit(1);
+    if (!m) throw new Error("Manifest not found in current tenant.");
+  }
+  if (input.vehicleId) {
+    const [v] = await db
+      .select({ id: modLogisticsVehicles.id })
+      .from(modLogisticsVehicles)
+      .where(and(eq(modLogisticsVehicles.id, input.vehicleId), eq(modLogisticsVehicles.tenantId, ctx.tenantId)))
+      .limit(1);
+    if (!v) throw new Error("Vehicle not found in current tenant.");
+  }
+
   const existing = await db
     .select({ id: modLogisticsTripExpenses.id })
     .from(modLogisticsTripExpenses)
@@ -297,17 +450,33 @@ export async function logTripExpenseAction(raw: unknown) {
   }
 
   const id = nodeCrypto.randomUUID();
-  await db.insert(modLogisticsTripExpenses).values({
-    id,
-    tenantId: ctx.tenantId,
-    manifestId: input.manifestId ?? null,
-    vehicleId: input.vehicleId ?? null,
-    expenseType: input.expenseType,
-    amount: toMoneyString(input.amount),
-    location: input.location || null,
-    notes: input.notes || null,
-    idempotencyKey: input.idempotencyKey,
-    createdBy: ctx.userId,
+  await db.transaction(async (tx) => {
+    await tx.insert(modLogisticsTripExpenses).values({
+      id,
+      tenantId: ctx.tenantId,
+      manifestId: input.manifestId ?? null,
+      vehicleId: input.vehicleId ?? null,
+      expenseType: input.expenseType,
+      amount: toMoneyString(input.amount),
+      location: input.location || null,
+      notes: input.notes || null,
+      idempotencyKey: input.idempotencyKey,
+      createdBy: ctx.userId,
+    });
+    await appendAuditLog(
+      {
+        tenantId: ctx.tenantId,
+        actorUserId: ctx.userId,
+        actorRole: ctx.tenantRole,
+        action: "logistics.expense_logged",
+        resourceType: "mod_logistics_trip_expense",
+        resourceId: id,
+        ipAddress: ctx.ipAddress,
+        userAgent: ctx.userAgent,
+        payload: { expenseType: input.expenseType, amount: toMoneyString(input.amount) },
+      },
+      tx,
+    );
   });
 
   revalidatePath("/logistics");
@@ -324,7 +493,6 @@ const podSchema = z
   .strict();
 
 export async function verifyPodAction(raw: unknown) {
-  ensureAllModuleHooksRegistered();
   const ctx = await requireActionContext({
     moduleKey: "logistics_lr",
     permission: "write",
@@ -340,6 +508,9 @@ export async function verifyPodAction(raw: unknown) {
       .limit(1)
       .for("update");
     if (!lr) throw new Error("LR not found.");
+    if (lr.status === "CANCELLED" || lr.status === "POD_VERIFIED" || lr.status === "BILLED") {
+      throw new Error(`Cannot verify POD for LR in status "${lr.status}".`);
+    }
 
     const now = new Date();
     const podId = nodeCrypto.randomUUID();
@@ -360,7 +531,6 @@ export async function verifyPodAction(raw: unknown) {
       .set({ status: "POD_VERIFIED", updatedAt: now })
       .where(eq(modLogisticsLrs.id, lr.id));
 
-    // Emit `pod.verified` -> auto-drafts freight invoice inside this exact tx when `billing` is ON!
     const hookRes = await emitHook(
       "pod.verified",
       {
@@ -376,8 +546,34 @@ export async function verifyPodAction(raw: unknown) {
       tx,
     );
 
+    await appendAuditLog(
+      {
+        tenantId: ctx.tenantId,
+        actorUserId: ctx.userId,
+        actorRole: ctx.tenantRole,
+        action: "logistics.pod_verified",
+        resourceType: "mod_logistics_pod",
+        resourceId: podId,
+        ipAddress: ctx.ipAddress,
+        userAgent: ctx.userAgent,
+        payload: { lrNumber: lr.lrNumber, receivedByName: input.receivedByName, hooksExecuted: hookRes.executed },
+      },
+      tx,
+    );
+
     return { ok: true, podId, hooksExecuted: hookRes.executed };
   });
+
+  await dispatchTenantWebhooks({
+    tenantId: ctx.tenantId,
+    eventType: "pod.verified",
+    payload: {
+      lrId: input.lrId,
+      podId: res.podId,
+      receivedByName: input.receivedByName,
+      hooksExecuted: res.hooksExecuted,
+    },
+  }).catch(() => {});
 
   revalidatePath("/logistics");
   revalidatePath("/billing");

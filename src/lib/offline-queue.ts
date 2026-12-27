@@ -59,3 +59,13 @@ export async function removeOfflineExpense(idempotencyKey: string): Promise<void
     tx.onerror = () => reject(tx.error);
   });
 }
+
+export async function clearOfflineExpensesDb(): Promise<void> {
+  if (typeof indexedDB === "undefined") return;
+  return new Promise((resolve) => {
+    const req = indexedDB.deleteDatabase(DB_NAME);
+    req.onsuccess = () => resolve();
+    req.onerror = () => resolve();
+    req.onblocked = () => resolve();
+  });
+}

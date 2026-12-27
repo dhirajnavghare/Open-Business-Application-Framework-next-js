@@ -24,8 +24,9 @@ export function useTerminology() {
   return {
     dict,
     t: (key: string, fallback: string) => {
+      if (!Object.hasOwn(dict, key)) return fallback;
       const value = dict[key];
-      return value && value.trim().length > 0 ? value : fallback;
+      return typeof value === "string" && value.trim().length > 0 ? value : fallback;
     },
   };
 }

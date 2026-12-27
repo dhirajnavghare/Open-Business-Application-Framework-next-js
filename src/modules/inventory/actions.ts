@@ -4,19 +4,22 @@ import nodeCrypto from "node:crypto";
 import { revalidatePath } from "next/cache";
 import { and, eq } from "drizzle-orm";
 import { z } from "zod";
-import * as XLSX from "xlsx";
 import { db } from "@/db";
 import {
   coreCatalogItems,
+  coreParties,
   modInventoryBatches,
   modInventoryGodowns,
   modInventoryHamaliLogs,
   modInventoryMovements,
+  tenantModules,
 } from "@/db/schema";
 import { requireActionContext } from "@/core/security/guard";
 import { getNextDocumentNumber } from "@/core/sequences/next-number";
 import { appendAuditLog } from "@/core/audit/chain";
 import { addQty, compareQty, mulQtyByRate, subQty, toMoneyString, toQtyString } from "@/lib/decimal";
+import { parseCsvObjects } from "@/lib/csv";
+import { parseInventoryConfig } from "./config";
 
 const createGodownSchema = z
   .object({
@@ -24,7 +27,7 @@ const createGodownSchema = z
     name: z.string().min(2).max(140),
     city: z.string().max(100).optional().default(""),
     address: z.string().max(300).optional().default(""),
-    capacityPallets: z.coerce.number().int().min(0).default(100),
+    capacityPallets: z.coerce.number().int().min(0).max(1_000_000).default(100),
   })
   .strict();
 
@@ -36,15 +39,31 @@ export async function createGodownAction(raw: unknown) {
   });
   const input = createGodownSchema.parse(raw);
   const id = nodeCrypto.randomUUID();
-  await db.insert(modInventoryGodowns).values({
-    id,
-    tenantId: ctx.tenantId,
-    code: input.code.toUpperCase(),
-    name: input.name,
-    city: input.city || null,
-    address: input.address || null,
-    capacityPallets: input.capacityPallets,
-    active: true,
+  await db.transaction(async (tx) => {
+    await tx.insert(modInventoryGodowns).values({
+      id,
+      tenantId: ctx.tenantId,
+      code: input.code.toUpperCase(),
+      name: input.name,
+      city: input.city || null,
+      address: input.address || null,
+      capacityPallets: input.capacityPallets,
+      active: true,
+    });
+    await appendAuditLog(
+      {
+        tenantId: ctx.tenantId,
+        actorUserId: ctx.userId,
+        actorRole: ctx.tenantRole,
+        action: "inventory.godown_created",
+        resourceType: "mod_inventory_godown",
+        resourceId: id,
+        ipAddress: ctx.ipAddress,
+        userAgent: ctx.userAgent,
+        payload: { code: input.code.toUpperCase(), name: input.name },
+      },
+      tx,
+    );
   });
   revalidatePath("/inventory");
   return { ok: true, id };
@@ -56,10 +75,14 @@ const grnInwardSchema = z
     godownId: z.string().uuid(),
     partyId: z.string().uuid().optional().nullable(),
     batchNumber: z.string().min(1).max(64),
-    expiryDate: z.string().optional().default(""),
-    qty: z.coerce.number().positive(),
-    unitCost: z.coerce.number().min(0).default(0),
-    mrp: z.coerce.number().min(0).default(0),
+    expiryDate: z
+      .string()
+      .regex(/^\d{4}-\d{2}-\d{2}$/, "Expiry date must be YYYY-MM-DD")
+      .optional()
+      .or(z.literal("")),
+    qty: z.coerce.number().positive().max(1_000_000),
+    unitCost: z.coerce.number().min(0).max(100_000_000).default(0),
+    mrp: z.coerce.number().min(0).max(100_000_000).default(0),
     notes: z.string().max(400).optional().default(""),
   })
   .strict();
@@ -73,10 +96,38 @@ export async function recordGrnInwardAction(raw: unknown) {
   const input = grnInwardSchema.parse(raw);
 
   const result = await db.transaction(async (tx) => {
+    // Verify all foreign keys belong strictly to ctx.tenantId
+    const [item] = await tx
+      .select({ id: coreCatalogItems.id })
+      .from(coreCatalogItems)
+      .where(and(eq(coreCatalogItems.id, input.itemId), eq(coreCatalogItems.tenantId, ctx.tenantId)))
+      .limit(1);
+    if (!item) throw new Error("Catalog item not found in this tenant.");
+
+    const [godown] = await tx
+      .select({ id: modInventoryGodowns.id })
+      .from(modInventoryGodowns)
+      .where(and(eq(modInventoryGodowns.id, input.godownId), eq(modInventoryGodowns.tenantId, ctx.tenantId)))
+      .limit(1);
+    if (!godown) throw new Error("Godown not found in this tenant.");
+
+    if (input.partyId) {
+      const [party] = await tx
+        .select({ id: coreParties.id })
+        .from(coreParties)
+        .where(and(eq(coreParties.id, input.partyId), eq(coreParties.tenantId, ctx.tenantId)))
+        .limit(1);
+      if (!party) throw new Error("Party not found in this tenant.");
+    }
+
     const grnNo = await getNextDocumentNumber(ctx.tenantId, "GRN", tx);
     const qtyStr = toQtyString(input.qty);
+    const batchNum = input.batchNumber.toUpperCase();
+    const expiryDate = input.expiryDate ? new Date(`${input.expiryDate}T00:00:00.000Z`) : null;
 
-    const existing = await tx
+    // `getNextDocumentNumber` above already holds the parent `tenants` row lock in this tx,
+    // so checking then inserting avoids InnoDB `INSERT IGNORE` S->X deadlocks.
+    const [existingBatch] = await tx
       .select()
       .from(modInventoryBatches)
       .where(
@@ -84,7 +135,7 @@ export async function recordGrnInwardAction(raw: unknown) {
           eq(modInventoryBatches.tenantId, ctx.tenantId),
           eq(modInventoryBatches.itemId, input.itemId),
           eq(modInventoryBatches.godownId, input.godownId),
-          eq(modInventoryBatches.batchNumber, input.batchNumber.toUpperCase()),
+          eq(modInventoryBatches.batchNumber, batchNum),
         ),
       )
       .limit(1)
@@ -92,14 +143,7 @@ export async function recordGrnInwardAction(raw: unknown) {
 
     let batchId: string;
     let newBalance: string;
-    if (existing[0]) {
-      batchId = existing[0].id;
-      newBalance = addQty(existing[0].qtyAvailable, qtyStr);
-      await tx
-        .update(modInventoryBatches)
-        .set({ qtyAvailable: newBalance, updatedAt: new Date() })
-        .where(eq(modInventoryBatches.id, batchId));
-    } else {
+    if (!existingBatch) {
       batchId = nodeCrypto.randomUUID();
       newBalance = qtyStr;
       await tx.insert(modInventoryBatches).values({
@@ -108,14 +152,27 @@ export async function recordGrnInwardAction(raw: unknown) {
         itemId: input.itemId,
         godownId: input.godownId,
         partyId: input.partyId ?? null,
-        batchNumber: input.batchNumber.toUpperCase(),
-        expiryDate: input.expiryDate ? new Date(input.expiryDate) : null,
+        batchNumber: batchNum,
+        expiryDate,
         qtyAvailable: newBalance,
         qtyReserved: "0.0000",
         unitCost: toMoneyString(input.unitCost),
         mrp: toMoneyString(input.mrp),
         customFieldsJson: {},
       });
+    } else {
+      batchId = existingBatch.id;
+      newBalance = addQty(existingBatch.qtyAvailable, qtyStr);
+      await tx
+        .update(modInventoryBatches)
+        .set({
+          qtyAvailable: newBalance,
+          expiryDate: expiryDate ?? existingBatch.expiryDate,
+          unitCost: toMoneyString(input.unitCost),
+          mrp: toMoneyString(input.mrp),
+          updatedAt: new Date(),
+        })
+        .where(eq(modInventoryBatches.id, batchId));
     }
 
     await tx.insert(modInventoryMovements).values({
@@ -130,7 +187,7 @@ export async function recordGrnInwardAction(raw: unknown) {
       balanceAfter: newBalance,
       refModule: "inventory",
       refId: batchId,
-      notes: input.notes || `GRN inward ${input.batchNumber}`,
+      notes: input.notes || `GRN inward ${batchNum}`,
       createdBy: ctx.userId,
     });
 
@@ -142,7 +199,9 @@ export async function recordGrnInwardAction(raw: unknown) {
         action: "inventory.grn_in",
         resourceType: "mod_inventory_batch",
         resourceId: batchId,
-        payload: { grnNo, batchNumber: input.batchNumber, qty: qtyStr },
+        ipAddress: ctx.ipAddress,
+        userAgent: ctx.userAgent,
+        payload: { grnNo, batchNumber: batchNum, qty: qtyStr },
       },
       tx,
     );
@@ -157,7 +216,7 @@ export async function recordGrnInwardAction(raw: unknown) {
 const dispatchSchema = z
   .object({
     batchId: z.string().uuid(),
-    qty: z.coerce.number().positive(),
+    qty: z.coerce.number().positive().max(1_000_000),
     notes: z.string().max(400).optional().default(""),
   })
   .strict();
@@ -190,7 +249,7 @@ export async function recordOutwardDispatchAction(raw: unknown) {
       .set({ qtyAvailable: remaining, updatedAt: new Date() })
       .where(eq(modInventoryBatches.id, batch.id));
 
-    const refNo = `DSP-${Date.now().toString().slice(-6)}`;
+    const refNo = await getNextDocumentNumber(ctx.tenantId, "DSP", tx);
     await tx.insert(modInventoryMovements).values({
       id: nodeCrypto.randomUUID(),
       tenantId: ctx.tenantId,
@@ -206,7 +265,23 @@ export async function recordOutwardDispatchAction(raw: unknown) {
       notes: input.notes || "Manual outward dispatch",
       createdBy: ctx.userId,
     });
-    return { ok: true, balanceAfter: remaining };
+
+    await appendAuditLog(
+      {
+        tenantId: ctx.tenantId,
+        actorUserId: ctx.userId,
+        actorRole: ctx.tenantRole,
+        action: "inventory.dispatch_out",
+        resourceType: "mod_inventory_batch",
+        resourceId: batch.id,
+        ipAddress: ctx.ipAddress,
+        userAgent: ctx.userAgent,
+        payload: { refNo, batchNumber: batch.batchNumber, qty: qtyStr },
+      },
+      tx,
+    );
+
+    return { ok: true, refNo, balanceAfter: remaining };
   });
 
   revalidatePath("/inventory");
@@ -217,8 +292,8 @@ const hamaliSchema = z
   .object({
     godownId: z.string().uuid(),
     workType: z.enum(["LOADING", "UNLOADING", "STACKING", "PALLET_RENT"]),
-    bagsOrPallets: z.coerce.number().positive(),
-    rate: z.coerce.number().min(0),
+    bagsOrPallets: z.coerce.number().positive().max(1_000_000),
+    rate: z.coerce.number().min(0).max(1_000_000),
     notes: z.string().max(300).optional().default(""),
   })
   .strict();
@@ -230,70 +305,144 @@ export async function logHamaliAction(raw: unknown) {
     rateLimitBucket: "inventory:hamali",
   });
   const input = hamaliSchema.parse(raw);
+
+  const [modRow] = await db
+    .select({ configJson: tenantModules.configJson })
+    .from(tenantModules)
+    .where(and(eq(tenantModules.tenantId, ctx.tenantId), eq(tenantModules.moduleKey, "inventory")))
+    .limit(1);
+  if (!parseInventoryConfig(modRow?.configJson).enableHamaliRentLogs) {
+    throw new Error("Hamali & pallet rent logging is disabled for this tenant.");
+  }
+
+  const [godown] = await db
+    .select({ id: modInventoryGodowns.id })
+    .from(modInventoryGodowns)
+    .where(and(eq(modInventoryGodowns.id, input.godownId), eq(modInventoryGodowns.tenantId, ctx.tenantId)))
+    .limit(1);
+  if (!godown) throw new Error("Godown not found in this tenant.");
+
   const amount = mulQtyByRate(toQtyString(input.bagsOrPallets), toMoneyString(input.rate));
   const id = nodeCrypto.randomUUID();
-  await db.insert(modInventoryHamaliLogs).values({
-    id,
-    tenantId: ctx.tenantId,
-    godownId: input.godownId,
-    workType: input.workType,
-    bagsOrPallets: toQtyString(input.bagsOrPallets),
-    rate: toMoneyString(input.rate),
-    amount,
-    notes: input.notes || null,
-    createdBy: ctx.userId,
+  await db.transaction(async (tx) => {
+    await tx.insert(modInventoryHamaliLogs).values({
+      id,
+      tenantId: ctx.tenantId,
+      godownId: input.godownId,
+      workType: input.workType,
+      bagsOrPallets: toQtyString(input.bagsOrPallets),
+      rate: toMoneyString(input.rate),
+      amount,
+      notes: input.notes || null,
+      createdBy: ctx.userId,
+    });
+    await appendAuditLog(
+      {
+        tenantId: ctx.tenantId,
+        actorUserId: ctx.userId,
+        actorRole: ctx.tenantRole,
+        action: "inventory.hamali_logged",
+        resourceType: "mod_inventory_hamali_log",
+        resourceId: id,
+        ipAddress: ctx.ipAddress,
+        userAgent: ctx.userAgent,
+        payload: { workType: input.workType, amount },
+      },
+      tx,
+    );
   });
   revalidatePath("/inventory");
   return { ok: true, id, amount };
 }
 
+const csvImportRowSchema = z
+  .object({
+    sku: z.string().min(1).max(64).regex(/^[A-Za-z0-9._-]+$/, "SKU may only contain letters, digits, ., _, -"),
+    name: z.string().min(2).max(180),
+    unit: z.string().min(1).max(24).default("PCS"),
+    hsn: z.string().max(16).optional().default(""),
+    salePrice: z.coerce.number().min(0).max(100_000_000).default(0),
+    taxRate: z.coerce.number().min(0).max(50).default(0),
+  })
+  .strict();
+
+const csvImportInputSchema = z.string().min(1).max(512_000);
+
 /**
- * Safe SheetJS CSV/Excel catalog import (caps row count & ignores prototype keys).
+ * Zero-CVE RFC-4180 CSV catalog import (replaced vulnerable npm `xlsx@0.18.5`).
+ * Validates every row strictly with Zod inside one atomic InnoDB transaction.
  */
-export async function importCatalogCsvAction(csvText: string) {
+export async function importCatalogCsvAction(rawCsvText: unknown) {
   const ctx = await requireActionContext({
     moduleKey: "inventory",
     permission: "write",
     rateLimitBucket: "inventory:import",
     rateLimitMax: 10,
   });
-  if (csvText.length > 512_000) throw new Error("Import file exceeds 512 KB limit.");
-
-  const wb = XLSX.read(csvText, { type: "string", raw: false });
-  const sheetName = wb.SheetNames[0];
-  if (!sheetName) throw new Error("Empty workbook.");
-  const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(wb.Sheets[sheetName]!, {
-    defval: "",
-  }).slice(0, 200);
+  const csvText = csvImportInputSchema.parse(rawCsvText);
+  const rawRows = parseCsvObjects(csvText, 200);
+  if (rawRows.length === 0) {
+    throw new Error("No data rows found in CSV (include header row + at least 1 row).");
+  }
 
   let imported = 0;
-  for (const r of rows) {
-    const sku = String(r.sku ?? r.SKU ?? "").trim().toUpperCase().slice(0, 64);
-    const name = String(r.name ?? r.Name ?? "").trim().slice(0, 180);
-    if (!sku || !name) continue;
-    const salePrice = Number(r.salePrice ?? r.price ?? 0) || 0;
-    const taxRate = Number(r.taxRate ?? r.gst ?? 0) || 0;
-    const unit = String(r.unit ?? "PCS").trim().toUpperCase().slice(0, 24) || "PCS";
-    const hsnSac = String(r.hsn ?? r.hsnSac ?? "").trim().slice(0, 16) || null;
+  await db.transaction(async (tx) => {
+    for (const r of rawRows) {
+      const candidate = csvImportRowSchema.safeParse({
+        sku: (r.sku ?? "").trim().toUpperCase(),
+        name: (r.name ?? "").trim(),
+        unit: ((r.unit ?? "PCS").trim().toUpperCase()) || "PCS",
+        hsn: (r.hsn ?? r.hsnsac ?? r.hsn_sac ?? "").trim(),
+        salePrice: r.saleprice ?? r.sale_price ?? r.price ?? "0",
+        taxRate: r.taxrate ?? r.tax_rate ?? r.gst ?? "0",
+      });
+      if (!candidate.success) continue;
+      const v = candidate.data;
 
-    await db
-      .insert(coreCatalogItems)
-      .values({
-        id: nodeCrypto.randomUUID(),
+      await tx
+        .insert(coreCatalogItems)
+        .values({
+          id: nodeCrypto.randomUUID(),
+          tenantId: ctx.tenantId,
+          sku: v.sku,
+          name: v.name,
+          unit: v.unit,
+          hsnSac: v.hsn || null,
+          taxRate: toMoneyString(v.taxRate),
+          salePrice: toMoneyString(v.salePrice),
+          trackBatches: true,
+          customFieldsJson: {},
+          active: true,
+        })
+        .onDuplicateKeyUpdate({
+          set: {
+            name: v.name,
+            unit: v.unit,
+            hsnSac: v.hsn || null,
+            taxRate: toMoneyString(v.taxRate),
+            salePrice: toMoneyString(v.salePrice),
+          },
+        });
+      imported++;
+    }
+    if (imported === 0) {
+      throw new Error("Zero valid rows matched schema (expected columns: sku,name,unit,hsn,salePrice,taxRate).");
+    }
+    await appendAuditLog(
+      {
         tenantId: ctx.tenantId,
-        sku,
-        name,
-        unit,
-        hsnSac,
-        taxRate: toMoneyString(taxRate),
-        salePrice: toMoneyString(salePrice),
-        trackBatches: true,
-        customFieldsJson: {},
-        active: true,
-      })
-      .onDuplicateKeyUpdate({ set: { name, salePrice: toMoneyString(salePrice) } });
-    imported++;
-  }
+        actorUserId: ctx.userId,
+        actorRole: ctx.tenantRole,
+        action: "inventory.csv_imported",
+        resourceType: "core_catalog_item",
+        resourceId: ctx.tenantId,
+        ipAddress: ctx.ipAddress,
+        userAgent: ctx.userAgent,
+        payload: { imported, totalRows: rawRows.length },
+      },
+      tx,
+    );
+  });
 
   revalidatePath("/inventory");
   revalidatePath("/billing");

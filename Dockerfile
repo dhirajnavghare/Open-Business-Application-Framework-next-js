@@ -2,12 +2,12 @@
 FROM node:24-bookworm-slim AS base
 ENV PNPM_HOME="/pnpm"
 ENV PATH="$PNPM_HOME:$PATH"
-RUN corepack enable && corepack prepare pnpm@latest --activate
+RUN corepack enable && corepack prepare pnpm@12.16.1 --activate
 WORKDIR /app
 
 FROM base AS deps
-COPY package.json pnpm-lock.yaml* ./
-RUN pnpm install --frozen-lockfile=false
+COPY package.json pnpm-workspace.yaml pnpm-lock.yaml* ./
+RUN pnpm install --frozen-lockfile
 
 FROM base AS builder
 COPY --from=deps /app/node_modules ./node_modules
@@ -21,18 +21,21 @@ FROM node:24-bookworm-slim AS runner
 WORKDIR /app
 ENV NODE_ENV=production
 ENV NEXT_TELEMETRY_DISABLED=1
+ENV NEXT_OUTPUT_MODE=standalone
 ENV PORT=3000
 ENV HOSTNAME=0.0.0.0
 
 RUN groupadd --system --gid 1001 nodejs \
  && useradd --system --uid 1001 --gid nodejs obaf \
- && mkdir -p /app/storage/uploads /app/assets/fonts \
+ && mkdir -p /app/storage/uploads /app/assets/fonts /app/drizzle/migrations \
  && chown -R obaf:nodejs /app
 
 COPY --from=builder --chown=obaf:nodejs /app/public ./public
 COPY --from=builder --chown=obaf:nodejs /app/assets/fonts ./assets/fonts
+COPY --from=builder --chown=obaf:nodejs /app/drizzle/migrations ./drizzle/migrations
 COPY --from=builder --chown=obaf:nodejs /app/.next/standalone ./
 COPY --from=builder --chown=obaf:nodejs /app/.next/static ./.next/static
+RUN rm -f /app/public/sw.js.map
 
 USER obaf
 EXPOSE 3000

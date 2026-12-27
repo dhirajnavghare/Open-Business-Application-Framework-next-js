@@ -22,15 +22,14 @@ function generateNonce(): string {
 
 /**
  * Gate 2: Next.js 16.5 `proxy.ts` (replaces deprecated `middleware.ts`).
- * Thin edge layer handling:
- * - Per-request cryptographic CSP nonce generation
- * - Strict OWASP security headers
- * - Deployment mode enforcement (`DEPLOYMENT_MODE=single_tenant` + `LOCKED_TENANT_ID`)
- * - Coarse cookie-presence redirect on protected app routes
+ * - Unconditionally strips any client-supplied `x-obaf-tenant-id` header
+ * - Pins `LOCKED_TENANT_ID` exclusively when `DEPLOYMENT_MODE=single_tenant`
+ * - Generates per-request cryptographic CSP nonces
+ * - Sets strict OWASP security headers & preserves query strings on login redirect
  */
 export function proxy(request: NextRequest) {
   const nonce = generateNonce();
-  const { pathname } = request.nextUrl;
+  const { pathname, search } = request.nextUrl;
 
   const isDev = process.env.NODE_ENV !== "production";
   const csp = [
@@ -47,12 +46,12 @@ export function proxy(request: NextRequest) {
   ].join("; ");
 
   const requestHeaders = new Headers(request.headers);
+  // Prevent tenant-context spoofing in multi_tenant mode
+  requestHeaders.delete("x-obaf-tenant-id");
   requestHeaders.set("x-nonce", nonce);
   requestHeaders.set("x-obaf-pathname", pathname);
-  // Next.js reads the CSP header from requestHeaders to stamp matching nonces on emitted <script> tags.
   requestHeaders.set("Content-Security-Policy", csp);
 
-  // Pin locked tenant header when DEPLOYMENT_MODE=single_tenant
   if (
     process.env.DEPLOYMENT_MODE === "single_tenant" &&
     process.env.LOCKED_TENANT_ID
@@ -60,7 +59,6 @@ export function proxy(request: NextRequest) {
     requestHeaders.set("x-obaf-tenant-id", process.env.LOCKED_TENANT_ID);
   }
 
-  // Coarse auth redirect on protected pages (deep verification always runs in Gate 3 & 4)
   const needsAuth = PROTECTED_PREFIXES.some(
     (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`),
   );
@@ -71,9 +69,9 @@ export function proxy(request: NextRequest) {
       request.cookies.has("__Secure-better-auth.session_token");
     if (!hasSessionCookie) {
       const loginUrl = new URL("/login", request.url);
-      loginUrl.searchParams.set("next", pathname);
+      loginUrl.searchParams.set("next", `${pathname}${search}`);
       const redirectRes = NextResponse.redirect(loginUrl);
-      applySecurityHeaders(redirectRes, csp);
+      applySecurityHeaders(redirectRes, csp, pathname);
       return redirectRes;
     }
   }
@@ -81,11 +79,11 @@ export function proxy(request: NextRequest) {
   const response = NextResponse.next({
     request: { headers: requestHeaders },
   });
-  applySecurityHeaders(response, csp);
+  applySecurityHeaders(response, csp, pathname);
   return response;
 }
 
-function applySecurityHeaders(response: NextResponse, csp: string) {
+function applySecurityHeaders(response: NextResponse, csp: string, pathname: string) {
   response.headers.set("Content-Security-Policy", csp);
   response.headers.set("X-Frame-Options", "DENY");
   response.headers.set("X-Content-Type-Options", "nosniff");
@@ -94,6 +92,13 @@ function applySecurityHeaders(response: NextResponse, csp: string) {
     "Permissions-Policy",
     "camera=(self), microphone=(), geolocation=(self), payment=()",
   );
+  if (
+    PROTECTED_PREFIXES.some((p) => pathname === p || pathname.startsWith(`${p}/`)) ||
+    pathname.startsWith("/verify")
+  ) {
+    response.headers.set("Cache-Control", "no-store, private");
+    response.headers.set("X-Robots-Tag", "noindex, nofollow");
+  }
   if (process.env.NODE_ENV === "production") {
     response.headers.set(
       "Strict-Transport-Security",
@@ -104,6 +109,6 @@ function applySecurityHeaders(response: NextResponse, csp: string) {
 
 export const config = {
   matcher: [
-    "/((?!_next/static|_next/image|favicon.ico|sw.js|manifest.webmanifest|icons/.*).*)",
+    "/((?!_next/static|_next/image|favicon.ico|icon|apple-icon|sw.js|manifest.webmanifest|robots.txt|sitemap.xml|icons/.*).*)",
   ],
 };

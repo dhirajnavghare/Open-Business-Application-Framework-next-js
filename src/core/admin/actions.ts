@@ -36,28 +36,32 @@ import {
 } from "@/core/crypto";
 import { appendAuditLog, createAuditCheckpoint, verifyAuditChain } from "@/core/audit/chain";
 import { getRequestSession, requirePlatformAdminAction } from "@/core/security/guard";
-import { maskSensitive, slugify } from "@/lib/utils";
+import { maskSensitive, safeRedirectPath, slugify } from "@/lib/utils";
 
-const provisionTenantSchema = z.object({
-  name: z.string().min(2).max(160),
-  slug: z.string().min(2).max(64),
-  legalName: z.string().min(2).max(200),
-  presetKey: z.string().min(1).max(64),
-  taxMode: z.enum(["GST", "NON_GST", "COMPOSITION"]).default("GST"),
-  gstin: z.string().max(20).optional().default(""),
-  city: z.string().max(100).optional().default(""),
-  state: z.string().max(100).optional().default("Maharashtra"),
-  stateCode: z.string().max(4).optional().default("27"),
-  phone: z.string().max(32).optional().default(""),
-  upiVpa: z.string().max(120).optional().default(""),
-  ownerName: z.string().min(2).max(120),
-  ownerEmail: z.string().email().max(190),
-  ownerPassword: z.string().min(8).max(128),
-  modules: z.array(z.string()).optional(),
-});
+const uuidSchema = z.string().uuid();
+
+const provisionTenantSchema = z
+  .object({
+    name: z.string().min(2).max(160),
+    slug: z.string().min(2).max(64),
+    legalName: z.string().min(2).max(200),
+    presetKey: z.string().min(1).max(64),
+    taxMode: z.enum(["GST", "NON_GST", "COMPOSITION"]).default("GST"),
+    gstin: z.string().max(20).optional().default(""),
+    city: z.string().max(100).optional().default(""),
+    state: z.string().max(100).optional().default("Maharashtra"),
+    stateCode: z.string().max(4).optional().default("27"),
+    phone: z.string().max(32).optional().default(""),
+    upiVpa: z.string().max(120).optional().default(""),
+    ownerName: z.string().min(2).max(120),
+    ownerEmail: z.string().email().max(190),
+    ownerPassword: z.string().min(8).max(128),
+    modules: z.array(z.string()).max(20).optional(),
+  })
+  .strict();
 
 export async function provisionTenantAction(rawInput: unknown) {
-  const admin = await requirePlatformAdminAction();
+  const admin = await requirePlatformAdminAction("provision-tenant");
   const input = provisionTenantSchema.parse(rawInput);
   const preset = getPresetByKey(input.presetKey);
   if (!preset) {
@@ -76,6 +80,18 @@ export async function provisionTenantAction(rawInput: unknown) {
     throw new Error(`Tenant slug "${cleanSlug}" already exists.`);
   }
 
+  // Prevent silently attaching an existing unrelated account as owner without consent
+  const existingOwner = await db
+    .select({ id: userTable.id })
+    .from(userTable)
+    .where(eq(userTable.email, input.ownerEmail.toLowerCase()))
+    .limit(1);
+  if (existingOwner.length > 0) {
+    throw new Error(
+      `User "${input.ownerEmail}" already exists. Provide a unique owner email or invite them explicitly.`,
+    );
+  }
+
   const selectedKeys = new Set<ModuleKey>();
   const sourceMods = input.modules && input.modules.length > 0 ? input.modules : preset.modules;
   for (const m of sourceMods) {
@@ -85,6 +101,9 @@ export async function provisionTenantAction(rawInput: unknown) {
         selectedKeys.add(dep);
       }
     }
+  }
+  if (selectedKeys.size === 0) {
+    throw new Error("At least one valid module must be selected.");
   }
 
   const tenantId = nodeCrypto.randomUUID();
@@ -109,12 +128,11 @@ export async function provisionTenantAction(rawInput: unknown) {
       presetKey: preset.key,
     });
 
-    // Generate & wrap per-tenant DEK using hybrid X25519 + ML-KEM-768
     await ensureTenantDek(tenantId, tx);
 
     const gstinEnc = input.gstin
       ? await encryptFieldForTenant(
-          input.gstin,
+          input.gstin.toUpperCase(),
           {
             tenantId,
             tableName: "tenant_profiles",
@@ -130,14 +148,14 @@ export async function provisionTenantAction(rawInput: unknown) {
       legalName: input.legalName,
       tradeName: input.name,
       gstinEncrypted: gstinEnc,
-      gstinMasked: input.gstin ? maskSensitive(input.gstin, 4) : null,
+      gstinMasked: input.gstin ? maskSensitive(input.gstin.toUpperCase(), 4) : null,
       panEncrypted: null,
       bankDetailsEncrypted: null,
       city: input.city || null,
       state: input.state || null,
       stateCode: input.stateCode || null,
       phone: input.phone || null,
-      email: input.ownerEmail,
+      email: input.ownerEmail.toLowerCase(),
       upiVpa: input.upiVpa || null,
       primaryColor: preset.primaryColor,
       accentColor: preset.accentColor,
@@ -195,32 +213,21 @@ export async function provisionTenantAction(rawInput: unknown) {
       });
     }
 
-    // Create or reuse owner user & bind tenant membership
-    const [existingUser] = await tx
-      .select({ id: userTable.id })
-      .from(userTable)
-      .where(eq(userTable.email, input.ownerEmail.toLowerCase()))
-      .limit(1);
-
-    let ownerId = existingUser?.id;
-    if (!ownerId) {
-      ownerId = nodeCrypto.randomUUID();
-      await tx.insert(userTable).values({
-        id: ownerId,
-        name: input.ownerName,
-        email: input.ownerEmail.toLowerCase(),
-        emailVerified: true,
-        role: "user",
-      });
-      await tx.insert(account).values({
-        id: nodeCrypto.randomUUID(),
-        accountId: ownerId,
-        providerId: "credential",
-        userId: ownerId,
-        password: passwordHash,
-      });
-    }
-
+    const ownerId = nodeCrypto.randomUUID();
+    await tx.insert(userTable).values({
+      id: ownerId,
+      name: input.ownerName,
+      email: input.ownerEmail.toLowerCase(),
+      emailVerified: true,
+      role: "user",
+    });
+    await tx.insert(account).values({
+      id: nodeCrypto.randomUUID(),
+      accountId: ownerId,
+      providerId: "credential",
+      userId: ownerId,
+      password: passwordHash,
+    });
     await tx.insert(member).values({
       id: nodeCrypto.randomUUID(),
       organizationId: tenantId,
@@ -252,33 +259,44 @@ export async function provisionTenantAction(rawInput: unknown) {
   return { ok: true, tenantId, slug: cleanSlug };
 }
 
-const toggleModuleSchema = z.object({
-  tenantId: z.string().uuid(),
-  moduleKey: z.string(),
-  enabled: z.boolean(),
-});
+const toggleModuleSchema = z
+  .object({
+    tenantId: z.string().uuid(),
+    moduleKey: z.string().min(1).max(64),
+    enabled: z.boolean(),
+  })
+  .strict();
 
 export async function toggleTenantModuleAction(rawInput: unknown) {
-  const admin = await requirePlatformAdminAction();
+  const admin = await requirePlatformAdminAction("toggle-module");
   const input = toggleModuleSchema.parse(rawInput);
   if (!isValidModuleKey(input.moduleKey)) {
     throw new Error(`Invalid module key: ${input.moduleKey}`);
   }
   const targetKey: ModuleKey = input.moduleKey;
-
-  const rows = await db
-    .select()
-    .from(tenantModules)
-    .where(eq(tenantModules.tenantId, input.tenantId));
-
-  const currentEnabled = new Set<ModuleKey>();
-  for (const r of rows) {
-    if (r.enabled && isValidModuleKey(r.moduleKey)) currentEnabled.add(r.moduleKey);
-  }
-
   const changed: ModuleKey[] = [];
 
   await db.transaction(async (tx) => {
+    // Lock tenant row & read modules strictly inside transaction to prevent TOCTOU races
+    const [tenant] = await tx
+      .select({ id: tenants.id })
+      .from(tenants)
+      .where(eq(tenants.id, input.tenantId))
+      .limit(1)
+      .for("update");
+    if (!tenant) throw new Error("Tenant not found.");
+
+    const rows = await tx
+      .select()
+      .from(tenantModules)
+      .where(eq(tenantModules.tenantId, input.tenantId))
+      .for("update");
+
+    const currentEnabled = new Set<ModuleKey>();
+    for (const r of rows) {
+      if (r.enabled && isValidModuleKey(r.moduleKey)) currentEnabled.add(r.moduleKey);
+    }
+
     if (input.enabled) {
       const toEnable = resolveEnableDependencies(targetKey, currentEnabled);
       if (!toEnable.includes(targetKey)) toEnable.push(targetKey);
@@ -334,30 +352,41 @@ export async function toggleTenantModuleAction(rawInput: unknown) {
     );
   });
 
-  // Immediate read-your-own-writes invalidation for `'use cache'` blueprint helper
   updateTag(tenantConfigTag(input.tenantId));
   return { ok: true, changed };
 }
 
-export async function updateModuleConfigAction(rawInput: {
-  tenantId: string;
-  moduleKey: string;
-  config: Record<string, unknown>;
-}) {
-  const admin = await requirePlatformAdminAction();
-  if (!isValidModuleKey(rawInput.moduleKey)) {
-    throw new Error(`Invalid module key: ${rawInput.moduleKey}`);
+const updateModuleConfigInputSchema = z
+  .object({
+    tenantId: z.string().uuid(),
+    moduleKey: z.string().min(1).max(64),
+    config: z.record(z.string(), z.unknown()),
+  })
+  .strict();
+
+export async function updateModuleConfigAction(rawInput: unknown) {
+  const admin = await requirePlatformAdminAction("module-config");
+  const input = updateModuleConfigInputSchema.parse(rawInput);
+  if (!isValidModuleKey(input.moduleKey)) {
+    throw new Error(`Invalid module key: ${input.moduleKey}`);
   }
-  const manifest = MODULE_MANIFESTS[rawInput.moduleKey];
-  const parsedConfig = manifest.configSchema.parse(rawInput.config);
+  const [tenant] = await db
+    .select({ id: tenants.id })
+    .from(tenants)
+    .where(eq(tenants.id, input.tenantId))
+    .limit(1);
+  if (!tenant) throw new Error("Tenant not found.");
+
+  const manifest = MODULE_MANIFESTS[input.moduleKey];
+  const parsedConfig = manifest.configSchema.parse(input.config);
 
   const [existing] = await db
     .select()
     .from(tenantModules)
     .where(
       and(
-        eq(tenantModules.tenantId, rawInput.tenantId),
-        eq(tenantModules.moduleKey, rawInput.moduleKey),
+        eq(tenantModules.tenantId, input.tenantId),
+        eq(tenantModules.moduleKey, input.moduleKey),
       ),
     )
     .limit(1);
@@ -365,17 +394,13 @@ export async function updateModuleConfigAction(rawInput: {
   if (existing) {
     await db
       .update(tenantModules)
-      .set({
-        configJson: parsedConfig,
-        updatedBy: admin.userId,
-        updatedAt: new Date(),
-      })
+      .set({ configJson: parsedConfig, updatedBy: admin.userId, updatedAt: new Date() })
       .where(eq(tenantModules.id, existing.id));
   } else {
     await db.insert(tenantModules).values({
       id: nodeCrypto.randomUUID(),
-      tenantId: rawInput.tenantId,
-      moduleKey: rawInput.moduleKey,
+      tenantId: input.tenantId,
+      moduleKey: input.moduleKey,
       enabled: false,
       configJson: parsedConfig,
       updatedBy: admin.userId,
@@ -383,33 +408,36 @@ export async function updateModuleConfigAction(rawInput: {
   }
 
   await appendAuditLog({
-    tenantId: rawInput.tenantId,
+    tenantId: input.tenantId,
     actorUserId: admin.userId,
     actorRole: "platform_admin",
     action: "module.config_updated",
     resourceType: "tenant_module",
-    resourceId: rawInput.moduleKey,
+    resourceId: input.moduleKey,
     ipAddress: admin.ipAddress,
     userAgent: admin.userAgent,
-    payload: { moduleKey: rawInput.moduleKey, config: parsedConfig },
+    payload: { moduleKey: input.moduleKey, config: parsedConfig },
   });
 
-  updateTag(tenantConfigTag(rawInput.tenantId));
+  updateTag(tenantConfigTag(input.tenantId));
   return { ok: true, config: parsedConfig };
 }
 
-const updateTerminologySchema = z.object({
-  tenantId: z.string().uuid(),
-  primaryColor: z.string().regex(/^#[0-9a-fA-F]{6}$/),
-  accentColor: z.string().regex(/^#[0-9a-fA-F]{6}$/),
-  taxMode: z.enum(["GST", "NON_GST", "COMPOSITION"]),
-  defaultLandingPath: z.string().min(1).max(120),
-  terminology: z.record(z.string(), z.string().max(80)),
-});
+const updateTerminologySchema = z
+  .object({
+    tenantId: z.string().uuid(),
+    primaryColor: z.string().regex(/^#[0-9a-fA-F]{6}$/),
+    accentColor: z.string().regex(/^#[0-9a-fA-F]{6}$/),
+    taxMode: z.enum(["GST", "NON_GST", "COMPOSITION"]),
+    defaultLandingPath: z.string().min(1).max(120),
+    terminology: z.record(z.string().max(48), z.string().max(80)),
+  })
+  .strict();
 
 export async function updateTenantBrandingAction(rawInput: unknown) {
-  const admin = await requirePlatformAdminAction();
+  const admin = await requirePlatformAdminAction("branding");
   const input = updateTerminologySchema.parse(rawInput);
+  const safeLanding = safeRedirectPath(input.defaultLandingPath, "/dashboard");
 
   await db
     .update(tenantProfiles)
@@ -417,7 +445,7 @@ export async function updateTenantBrandingAction(rawInput: unknown) {
       primaryColor: input.primaryColor,
       accentColor: input.accentColor,
       taxMode: input.taxMode,
-      defaultLandingPath: input.defaultLandingPath,
+      defaultLandingPath: safeLanding,
       terminologyJson: input.terminology,
       updatedAt: new Date(),
     })
@@ -432,42 +460,75 @@ export async function updateTenantBrandingAction(rawInput: unknown) {
     resourceId: input.tenantId,
     ipAddress: admin.ipAddress,
     userAgent: admin.userAgent,
-    payload: { taxMode: input.taxMode, primaryColor: input.primaryColor },
+    payload: { taxMode: input.taxMode, primaryColor: input.primaryColor, defaultLandingPath: safeLanding },
   });
 
   updateTag(tenantConfigTag(input.tenantId));
   return { ok: true };
 }
 
-export async function rotateTenantDekAction(tenantId: string) {
-  const admin = await requirePlatformAdminAction();
-  const result = await rotateTenantDek(tenantId);
-  await appendAuditLog({
-    tenantId,
-    actorUserId: admin.userId,
-    actorRole: "platform_admin",
-    action: "crypto.dek_rotated",
-    resourceType: "tenant_crypto_key",
-    resourceId: result.newKid,
-    ipAddress: admin.ipAddress,
-    userAgent: admin.userAgent,
-    payload: result,
+export async function rotateTenantDekAction(rawTenantId: string) {
+  const admin = await requirePlatformAdminAction("rotate-dek");
+  const tenantId = uuidSchema.parse(rawTenantId);
+  const result = await db.transaction(async (tx) => {
+    const r = await rotateTenantDek(tenantId, tx);
+    await appendAuditLog(
+      {
+        tenantId,
+        actorUserId: admin.userId,
+        actorRole: "platform_admin",
+        action: "crypto.dek_rotated",
+        resourceType: "tenant_crypto_key",
+        resourceId: r.newKid,
+        ipAddress: admin.ipAddress,
+        userAgent: admin.userAgent,
+        payload: r,
+      },
+      tx,
+    );
+    return r;
   });
   return { ok: true, ...result };
 }
 
-export async function createTenantCheckpointAction(tenantId: string) {
-  await requirePlatformAdminAction();
-  return createAuditCheckpoint(tenantId);
+export async function createTenantCheckpointAction(rawTenantId: string) {
+  const admin = await requirePlatformAdminAction("audit-checkpoint");
+  const tenantId = uuidSchema.parse(rawTenantId);
+  const res = await createAuditCheckpoint(tenantId);
+  if (res.created) {
+    await appendAuditLog({
+      tenantId,
+      actorUserId: admin.userId,
+      actorRole: "platform_admin",
+      action: "audit.checkpoint_created",
+      resourceType: "core_audit_checkpoint",
+      resourceId: res.checkpointId ?? null,
+      ipAddress: admin.ipAddress,
+      userAgent: admin.userAgent,
+      payload: { checkpointNo: res.checkpointNo, entryCount: res.entryCount },
+    });
+  }
+  return res;
 }
 
-export async function verifyTenantAuditChainAction(tenantId: string) {
-  await requirePlatformAdminAction();
+export async function verifyTenantAuditChainAction(rawTenantId: string) {
+  await requirePlatformAdminAction("verify-audit");
+  const tenantId = uuidSchema.parse(rawTenantId);
   return verifyAuditChain(tenantId);
 }
 
-export async function switchActiveTenantAction(tenantId: string) {
-  await requirePlatformAdminAction();
+export async function switchActiveTenantAction(rawTenantId: string) {
+  const admin = await requirePlatformAdminAction("switch-tenant");
+  const tenantId = uuidSchema.parse(rawTenantId);
+  const [tenant] = await db
+    .select({ id: tenants.id, status: tenants.status })
+    .from(tenants)
+    .where(eq(tenants.id, tenantId))
+    .limit(1);
+  if (!tenant || tenant.status !== "ACTIVE") {
+    throw new Error("Target tenant is missing or inactive.");
+  }
+
   const { session } = await getRequestSession();
   if (!session?.session?.id) {
     throw new Error("Session unavailable.");
@@ -476,5 +537,16 @@ export async function switchActiveTenantAction(tenantId: string) {
     .update(sessionTable)
     .set({ activeOrganizationId: tenantId })
     .where(eq(sessionTable.id, session.session.id));
+
+  await appendAuditLog({
+    tenantId,
+    actorUserId: admin.userId,
+    actorRole: "platform_admin",
+    action: "tenant.admin_switched",
+    resourceType: "tenant",
+    resourceId: tenantId,
+    ipAddress: admin.ipAddress,
+    userAgent: admin.userAgent,
+  });
   return { ok: true };
 }

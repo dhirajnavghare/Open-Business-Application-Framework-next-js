@@ -1,15 +1,27 @@
 import Link from "next/link";
-export const instant = false;
 import { redirect } from "next/navigation";
 import { count, eq } from "drizzle-orm";
-import { ArrowRight, Boxes, LayoutGrid, MessageCircleMore, ReceiptIndianRupee, Truck, Globe } from "lucide-react";
+import {
+  ArrowRight,
+  Boxes,
+  Globe,
+  LayoutGrid,
+  MessageCircleMore,
+  Plus,
+  ReceiptIndianRupee,
+  Truck,
+} from "lucide-react";
 import { db } from "@/db";
 import { coreParties, coreLedgerEntries, modBillingInvoices } from "@/db/schema";
 import { requireAuthenticatedTenant } from "@/core/security/guard";
-import { resolveEffectiveLandingPath } from "@/core/config/tenant-blueprint";
+import { INDUSTRY_PRESETS } from "@/core/config/presets";
+import { resolveEffectiveLandingPath, translateTerm } from "@/core/config/tenant-blueprint";
 import { MODULE_MANIFESTS, type ModuleKey } from "@/core/config/modules";
 import { WorkspaceShell } from "@/components/shell/workspace-shell";
 import { Badge, Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { getContrastForeground } from "@/lib/utils";
+
+export const instant = false;
 
 const ICONS: Record<ModuleKey, React.ComponentType<{ className?: string }>> = {
   billing: ReceiptIndianRupee,
@@ -20,6 +32,21 @@ const ICONS: Record<ModuleKey, React.ComponentType<{ className?: string }>> = {
   client_portal: Globe,
 };
 
+const FRIENDLY_MODULE_SUB: Record<ModuleKey, string> = {
+  billing: "Create bills, record payments, and print receipts",
+  inventory: "Track godown stock, expiry dates, and inward GRNs",
+  booking_units: "Check open seats, beds, or plots and place bookings",
+  logistics_lr: "Book LRs, loading manifests, and delivery proofs",
+  whatsapp_recovery: "Follow up on pending payments in EN, MR, or HI",
+  client_portal: "Preview what your external customers can see",
+};
+
+const TAX_MODE_LABEL: Record<string, string> = {
+  GST: "GST Billing",
+  NON_GST: "Non-GST Billing",
+  COMPOSITION: "Composition GST",
+};
+
 export default async function DashboardPage() {
   const { ctx, blueprint } = await requireAuthenticatedTenant();
 
@@ -27,7 +54,6 @@ export default async function DashboardPage() {
     redirect("/portal");
   }
 
-  // Focused single-module experience: e.g. billing-only tenant lands automatically on /billing
   const effectiveLanding = resolveEffectiveLandingPath(blueprint);
   if (effectiveLanding !== "/dashboard" && blueprint.enabledModules.length === 1) {
     redirect(effectiveLanding);
@@ -50,7 +76,12 @@ export default async function DashboardPage() {
         .where(eq(modBillingInvoices.tenantId, ctx.tenantId))
     : [{ value: 0 }];
 
-  const t = (k: string, fb: string) => blueprint.profile.terminology[k] || fb;
+  const t = (k: string, fb: string) => translateTerm(blueprint.profile.terminology, k, fb);
+  const presetName =
+    INDUSTRY_PRESETS.find((p) => p.key === blueprint.presetKey)?.name ?? "Custom Setup";
+  const iconBg = blueprint.profile.primaryColor || "#0f766e";
+  const iconFg = getContrastForeground(iconBg);
+  const firstName = ctx.userName?.split(" ")[0] || "there";
 
   return (
     <WorkspaceShell
@@ -61,81 +92,96 @@ export default async function DashboardPage() {
       isPlatformAdmin={ctx.isPlatformAdmin}
     >
       <div className="space-y-6">
-        <div className="flex flex-col justify-between gap-2 sm:flex-row sm:items-center">
+        <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
           <div>
             <h1 className="text-2xl font-bold tracking-tight text-slate-900">
-              {blueprint.profile.legalName}
+              Welcome back, {firstName}
             </h1>
-            <p className="text-sm text-slate-500">
-              Active preset: <span className="font-medium text-slate-700">{blueprint.presetKey ?? "custom"}</span> •{" "}
-              {blueprint.enabledModules.length} enabled capability modules
+            <p className="mt-1 text-sm text-slate-600">
+              You are working in{" "}
+              <span className="font-semibold text-slate-900">{blueprint.profile.legalName}</span>{" "}
+              • {presetName}
             </p>
           </div>
-          <Badge variant="pqc">{blueprint.profile.taxMode} Mode</Badge>
+          <Badge variant="pqc" className="self-start text-xs px-3 py-1 sm:self-auto">
+            {TAX_MODE_LABEL[blueprint.profile.taxMode] ?? blueprint.profile.taxMode}
+          </Badge>
         </div>
 
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
           <Card>
-            <CardHeader className="pb-2">
-              <CardDescription>Enabled Modules</CardDescription>
-              <CardTitle className="text-2xl">{blueprint.enabledModules.length}</CardTitle>
+            <CardHeader className="pb-4">
+              <CardDescription>Tools Turned On</CardDescription>
+              <CardTitle className="text-3xl">{blueprint.enabledModules.length}</CardTitle>
             </CardHeader>
           </Card>
           <Card>
-            <CardHeader className="pb-2">
-              <CardDescription>{t("parties", "Parties")}</CardDescription>
-              <CardTitle className="text-2xl">{partyCountRow?.value ?? 0}</CardTitle>
+            <CardHeader className="pb-4">
+              <CardDescription>{t("parties", "Customers & Parties")}</CardDescription>
+              <CardTitle className="text-3xl">{partyCountRow?.value ?? 0}</CardTitle>
             </CardHeader>
           </Card>
           <Card>
-            <CardHeader className="pb-2">
-              <CardDescription>Ledger Entries</CardDescription>
-              <CardTitle className="text-2xl">{ledgerCountRow?.value ?? 0}</CardTitle>
+            <CardHeader className="pb-4">
+              <CardDescription>Account Entries</CardDescription>
+              <CardTitle className="text-3xl">{ledgerCountRow?.value ?? 0}</CardTitle>
             </CardHeader>
           </Card>
           <Card>
-            <CardHeader className="pb-2">
-              <CardDescription>{t("invoice", "Invoice")} Count</CardDescription>
-              <CardTitle className="text-2xl">{invoiceCountRow?.value ?? 0}</CardTitle>
+            <CardHeader className="pb-4">
+              <CardDescription>{t("invoice", "Invoice")}s Created</CardDescription>
+              <CardTitle className="text-3xl">{invoiceCountRow?.value ?? 0}</CardTitle>
             </CardHeader>
           </Card>
         </div>
 
-        <div>
-          <h2 className="mb-3 text-sm font-semibold uppercase tracking-wide text-slate-500">
-            Your Active Workspace Modules
-          </h2>
+        <section aria-labelledby="quick-start-heading">
+          <div className="mb-3 flex items-center justify-between gap-2">
+            <div>
+              <h2 id="quick-start-heading" className="text-lg font-bold text-slate-900">
+                What would you like to do?
+              </h2>
+              <p className="text-sm text-slate-600">Pick a section below to start your daily work.</p>
+            </div>
+            {blueprint.enabledModules.includes("billing") && (
+              <Link
+                href="/billing"
+                className="hidden min-h-10 items-center gap-1.5 rounded-lg bg-[var(--obaf-primary)] px-4 py-2 text-sm font-medium text-[var(--obaf-primary-foreground)] shadow-xs hover:opacity-90 sm:inline-flex"
+              >
+                <Plus className="h-4 w-4" aria-hidden="true" /> Open Billing
+              </Link>
+            )}
+          </div>
           <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
             {blueprint.enabledModules.map((key) => {
               const m = MODULE_MANIFESTS[key];
               const Icon = ICONS[key];
               return (
-                <Link key={key} href={m.routePrefix} className="group">
-                  <Card className="h-full transition hover:border-[var(--obaf-primary)] hover:shadow-sm">
+                <Link key={key} href={m.routePrefix} className="group focus-visible:outline-none">
+                  <Card className="h-full transition hover:border-[var(--obaf-primary)] hover:shadow-sm group-focus-visible:ring-2 group-focus-visible:ring-[var(--obaf-primary)]">
                     <CardHeader className="pb-2">
                       <div className="flex items-center justify-between">
                         <div
-                          className="flex h-9 w-9 items-center justify-center rounded-lg text-white"
-                          style={{ backgroundColor: blueprint.profile.primaryColor }}
+                          className="flex h-11 w-11 items-center justify-center rounded-xl shadow-xs"
+                          style={{ backgroundColor: iconBg, color: iconFg }}
                         >
-                          <Icon className="h-4 w-4" />
+                          <Icon className="h-5 w-5" aria-hidden="true" />
                         </div>
-                        <Badge variant="secondary">{m.category}</Badge>
+                        <ArrowRight className="h-5 w-5 text-slate-400 transition group-hover:translate-x-0.5 group-hover:text-slate-900" />
                       </div>
-                      <CardTitle className="mt-3 flex items-center justify-between">
-                        {m.name}
-                        <ArrowRight className="h-4 w-4 text-slate-400 transition group-hover:translate-x-0.5 group-hover:text-slate-900" />
-                      </CardTitle>
+                      <CardTitle className="mt-3 text-base">{m.shortName}</CardTitle>
                     </CardHeader>
                     <CardContent>
-                      <p className="text-xs text-slate-500">{m.description}</p>
+                      <p className="text-sm leading-relaxed text-slate-600">
+                        {FRIENDLY_MODULE_SUB[key] ?? m.description}
+                      </p>
                     </CardContent>
                   </Card>
                 </Link>
               );
             })}
           </div>
-        </div>
+        </section>
       </div>
     </WorkspaceShell>
   );

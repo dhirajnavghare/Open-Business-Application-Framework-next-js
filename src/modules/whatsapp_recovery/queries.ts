@@ -24,7 +24,7 @@ export async function getRecoveryWorkspaceData(tenantId: string, conn: DbOrTx = 
     partyName: string;
     phone: string;
     amountDue: string;
-    daysOverdue: number;
+    daysOverdue: number; // Negative values indicate due in future
     agingBucket: "DUE_SOON" | "0_7" | "8_15" | "16_30" | "30_PLUS";
   }> = [];
 
@@ -42,7 +42,10 @@ export async function getRecoveryWorkspaceData(tenantId: string, conn: DbOrTx = 
         issueDate: modBillingInvoices.issueDate,
       })
       .from(modBillingInvoices)
-      .innerJoin(coreParties, eq(modBillingInvoices.partyId, coreParties.id))
+      .innerJoin(
+        coreParties,
+        and(eq(modBillingInvoices.partyId, coreParties.id), eq(coreParties.tenantId, tenantId)),
+      )
       .where(
         and(
           eq(modBillingInvoices.tenantId, tenantId),
@@ -65,7 +68,7 @@ export async function getRecoveryWorkspaceData(tenantId: string, conn: DbOrTx = 
         partyName: inv.partyName,
         phone: inv.phone ?? "",
         amountDue: due,
-        daysOverdue: Math.max(0, daysOverdue),
+        daysOverdue,
         agingBucket: classifyAgingBucket(daysOverdue),
       });
     }

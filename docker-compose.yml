@@ -15,7 +15,7 @@ services:
       MYSQL_USER: ${MYSQL_USER:-obaf}
       MYSQL_PASSWORD: ${MYSQL_PASSWORD:-obaf_dev_password}
     ports:
-      - "3306:3306"
+      - "127.0.0.1:3306:3306"
     volumes:
       - mysql_data:/var/lib/mysql
     healthcheck:
@@ -39,7 +39,7 @@ services:
       MARIADB_USER: ${MYSQL_USER:-obaf}
       MARIADB_PASSWORD: ${MYSQL_PASSWORD:-obaf_dev_password}
     ports:
-      - "3307:3306"
+      - "127.0.0.1:3307:3306"
     volumes:
       - mariadb_data:/var/lib/mysql
     healthcheck:
@@ -61,6 +61,7 @@ services:
         condition: service_healthy
     environment:
       NODE_ENV: production
+      NEXT_OUTPUT_MODE: standalone
       DEPLOYMENT_MODE: ${DEPLOYMENT_MODE:-multi_tenant}
       LOCKED_TENANT_ID: ${LOCKED_TENANT_ID:-}
       APP_URL: ${APP_URL:-https://app.example.com}
@@ -68,8 +69,9 @@ services:
       BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:?BETTER_AUTH_SECRET is required}
       OBAF_MASTER_KEY_HEX: ${OBAF_MASTER_KEY_HEX:?OBAF_MASTER_KEY_HEX is required}
       CRON_SECRET: ${CRON_SECRET:?CRON_SECRET is required}
-      DATABASE_URL: mysql://${MYSQL_USER:-obaf}:${MYSQL_PASSWORD:-obaf_dev_password}@mysql:3306/${MYSQL_DATABASE:-obaf_db}
+      DATABASE_URL: mysql://${MYSQL_USER:-obaf}:${MYSQL_PASSWORD:-obaf_dev_password}@mysql:3306/${MYSQL_DATABASE:-obaf_db}?allowPublicKeyRetrieval=true
       DB_POOL_MAX: ${DB_POOL_MAX:-15}
+      TRUST_PROXY_HEADERS: "true"
       CRYPTO_PROVIDER: ${CRYPTO_PROVIDER:-auto}
       CRYPTO_REQUIRE_NATIVE: ${CRYPTO_REQUIRE_NATIVE:-false}
       STORAGE_DRIVER: ${STORAGE_DRIVER:-local}
@@ -78,6 +80,12 @@ services:
       - uploads_data:/app/storage/uploads
     ports:
       - "127.0.0.1:3000:3000"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      start_period: 20s
+      retries: 5
 
   caddy:
     image: caddy:2.11-alpine
@@ -85,13 +93,15 @@ services:
     profiles: ["prod"]
     restart: unless-stopped
     depends_on:
-      - app
+      app:
+        condition: service_healthy
     ports:
       - "80:80"
       - "443:443"
       - "443:443/udp"
     environment:
       OBAF_DOMAIN: ${OBAF_DOMAIN:-app.example.com}
+      OBAF_ACME_EMAIL: ${OBAF_ACME_EMAIL:-ops@example.com}
     volumes:
       - ./docker/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data

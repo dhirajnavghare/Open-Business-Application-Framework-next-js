@@ -85,7 +85,18 @@ export function unwrapKeyHybrid(
   const tag = new Uint8Array(Buffer.from(envelope.tag, "base64"));
   const ct = new Uint8Array(Buffer.from(envelope.ct, "base64"));
 
+  if (ephemX25519Pub.byteLength !== 32) {
+    throw new Error(`Invalid ephemeral X25519 public key length: ${ephemX25519Pub.byteLength}`);
+  }
+  if (mlkemCt.byteLength !== 1088) {
+    throw new Error(`Invalid ML-KEM-768 ciphertext length: ${mlkemCt.byteLength}`);
+  }
+
   const x25519Shared = provider.x25519Derive(recipientPriv.x25519Priv, ephemX25519Pub);
+  // RFC 7748 §6.1: reject low-order all-zero X25519 shared secret
+  if (x25519Shared.every((b) => b === 0)) {
+    throw new Error("Rejected all-zero X25519 shared secret (RFC 7748).");
+  }
   const mlkemShared = provider.mlKem768Decapsulate(recipientPriv.mlkem768Seed, mlkemCt);
 
   const kek = deriveWrapKey(

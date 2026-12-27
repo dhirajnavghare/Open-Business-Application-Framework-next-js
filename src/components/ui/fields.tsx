@@ -7,7 +7,7 @@ export const Input = React.forwardRef<HTMLInputElement, React.InputHTMLAttribute
       ref={ref}
       type={type}
       className={cn(
-        "flex h-9 w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-900 shadow-xs transition-colors placeholder:text-slate-400 focus-visible:border-[var(--obaf-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--obaf-primary)]/20 disabled:cursor-not-allowed disabled:opacity-50",
+        "flex h-11 sm:h-10 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-base sm:text-sm text-slate-900 shadow-xs transition-colors placeholder:text-slate-500 focus-visible:border-[var(--obaf-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--obaf-primary)]/25 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500",
         className,
       )}
       {...props}
@@ -23,7 +23,7 @@ export const Textarea = React.forwardRef<
   <textarea
     ref={ref}
     className={cn(
-      "flex min-h-[76px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 shadow-xs placeholder:text-slate-400 focus-visible:border-[var(--obaf-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--obaf-primary)]/20 disabled:cursor-not-allowed disabled:opacity-50",
+      "flex min-h-[88px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-base sm:text-sm text-slate-900 shadow-xs placeholder:text-slate-500 focus-visible:border-[var(--obaf-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--obaf-primary)]/25 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500",
       className,
     )}
     {...props}
@@ -35,7 +35,7 @@ export const Label = React.forwardRef<HTMLLabelElement, React.LabelHTMLAttribute
   ({ className, ...props }, ref) => (
     <label
       ref={ref}
-      className={cn("text-xs font-medium text-slate-700 leading-none", className)}
+      className={cn("inline-flex items-center gap-1 text-[13px] font-medium text-slate-800 leading-snug", className)}
       {...props}
     />
   ),
@@ -49,7 +49,7 @@ export const Select = React.forwardRef<
   <select
     ref={ref}
     className={cn(
-      "flex h-9 w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-900 shadow-xs focus-visible:border-[var(--obaf-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--obaf-primary)]/20 disabled:opacity-50",
+      "flex h-11 sm:h-10 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-base sm:text-sm text-slate-900 shadow-xs focus-visible:border-[var(--obaf-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--obaf-primary)]/25 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500",
       className,
     )}
     {...props}

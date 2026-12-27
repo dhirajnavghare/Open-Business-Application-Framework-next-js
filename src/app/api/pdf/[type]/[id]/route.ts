@@ -1,5 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { and, eq } from "drizzle-orm";
+import { and, asc, eq } from "drizzle-orm";
+import { z } from "zod";
 import { db } from "@/db";
 import {
   coreDocumentSignatures,
@@ -8,16 +9,26 @@ import {
   modBillingInvoices,
   modBillingMandiSettlements,
   modLogisticsLrs,
+  tenantModules,
   tenantProfiles,
 } from "@/db/schema";
-import { requireActionContext } from "@/core/security/guard";
+import { ObafGuardError, requireActionContext } from "@/core/security/guard";
 import {
   renderInvoicePdfBuffer,
   renderLr3CopyPdfBuffer,
   type PdfTemplateType,
 } from "@/core/pdf/templates";
+import { parsePortalConfig } from "@/modules/client_portal/config";
 import { formatDateShort } from "@/lib/utils";
 import { getEnv } from "@/lib/env";
+import { logger } from "@/lib/logger";
+
+const templateSchema = z.enum([
+  "a4_gst_invoice",
+  "thermal_80mm",
+  "a5_bilingual_patti",
+  "lr_3copy_bilty",
+]);
 
 export async function GET(
   request: NextRequest,
@@ -25,8 +36,15 @@ export async function GET(
 ) {
   try {
     const { type, id } = await context.params;
+    if (!z.string().uuid().safeParse(id).success) {
+      return NextResponse.json({ error: "Invalid document ID" }, { status: 400 });
+    }
     const env = getEnv();
-    const templateParam = (request.nextUrl.searchParams.get("template") ?? "a4_gst_invoice") as PdfTemplateType;
+    const rawTpl = request.nextUrl.searchParams.get("template");
+    const parsedTpl = rawTpl ? templateSchema.safeParse(rawTpl) : null;
+    if (rawTpl && !parsedTpl?.success) {
+      return NextResponse.json({ error: "Invalid PDF template" }, { status: 400 });
+    }
 
     if (type === "invoice") {
       const ctx = await requireActionContext({
@@ -36,12 +54,30 @@ export async function GET(
         rateLimitBucket: "pdf:invoice",
         rateLimitMax: 40,
       });
+
+      if (ctx.portalScope) {
+        const [portalMod] = await db
+          .select({ configJson: tenantModules.configJson })
+          .from(tenantModules)
+          .where(and(eq(tenantModules.tenantId, ctx.tenantId), eq(tenantModules.moduleKey, "client_portal")))
+          .limit(1);
+        const portalCfg = parsePortalConfig(portalMod?.configJson);
+        if (!ctx.portalScope.canViewBilling || !portalCfg.allowInvoicePdfDownload) {
+          return NextResponse.json({ error: "PDF download disabled for portal account" }, { status: 403 });
+        }
+      }
+
       const [inv] = await db
         .select()
         .from(modBillingInvoices)
         .where(and(eq(modBillingInvoices.id, id), eq(modBillingInvoices.tenantId, ctx.tenantId)))
         .limit(1);
       if (!inv) return NextResponse.json({ error: "Invoice not found" }, { status: 404 });
+
+      // Portal client ownership check: strictly their own non-draft invoices
+      if (ctx.portalScope && (inv.partyId !== ctx.portalScope.partyId || inv.status === "DRAFT")) {
+        return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+      }
 
       const [profile] = await db
         .select()
@@ -51,30 +87,43 @@ export async function GET(
       const [party] = await db
         .select()
         .from(coreParties)
-        .where(eq(coreParties.id, inv.partyId))
+        .where(and(eq(coreParties.id, inv.partyId), eq(coreParties.tenantId, ctx.tenantId)))
         .limit(1);
       const lines = await db
         .select()
         .from(modBillingInvoiceLines)
-        .where(eq(modBillingInvoiceLines.invoiceId, inv.id));
+        .where(and(eq(modBillingInvoiceLines.invoiceId, inv.id), eq(modBillingInvoiceLines.tenantId, ctx.tenantId)))
+        .orderBy(asc(modBillingInvoiceLines.sortOrder));
       const [mandi] = await db
         .select()
         .from(modBillingMandiSettlements)
-        .where(eq(modBillingMandiSettlements.invoiceId, inv.id))
+        .where(and(eq(modBillingMandiSettlements.invoiceId, inv.id), eq(modBillingMandiSettlements.tenantId, ctx.tenantId)))
         .limit(1);
       const [sig] = inv.docSignatureId
         ? await db
             .select()
             .from(coreDocumentSignatures)
-            .where(eq(coreDocumentSignatures.docId, inv.docSignatureId))
+            .where(
+              and(
+                eq(coreDocumentSignatures.docId, inv.docSignatureId),
+                eq(coreDocumentSignatures.tenantId, ctx.tenantId),
+              ),
+            )
             .limit(1)
         : [];
 
       const docId = inv.docSignatureId ?? "DRAFT";
+      const effectiveTemplate: PdfTemplateType =
+        parsedTpl?.success && parsedTpl.data
+          ? parsedTpl.data
+          : templateSchema.safeParse(inv.printTemplate).success
+            ? (inv.printTemplate as PdfTemplateType)
+            : "a4_gst_invoice";
+
       const pdf = await renderInvoicePdfBuffer({
         docId,
-        verifyUrl: `${env.APP_URL}/verify/${docId}`,
-        template: templateParam || (inv.printTemplate as PdfTemplateType),
+        verifyUrl: inv.docSignatureId ? `${env.APP_URL}/verify/${inv.docSignatureId}` : `${env.APP_URL}/billing`,
+        template: effectiveTemplate,
         tenantName: profile?.tradeName ?? profile?.legalName ?? "OBAF Tenant",
         tenantLegalName: profile?.legalName ?? "OBAF Tenant",
         tenantAddress: [profile?.addressLine, profile?.city, profile?.state, profile?.pincode].filter(Boolean).join(", "),
@@ -131,7 +180,8 @@ export async function GET(
         headers: {
           "Content-Type": "application/pdf",
           "Content-Disposition": `inline; filename="${inv.invoiceNumber.replace(/[^a-zA-Z0-9_-]/g, "_")}.pdf"`,
-          "Cache-Control": "no-store",
+          "X-Content-Type-Options": "nosniff",
+          "Cache-Control": "no-store, private",
         },
       });
     }
@@ -144,6 +194,11 @@ export async function GET(
         rateLimitBucket: "pdf:lr",
         rateLimitMax: 40,
       });
+
+      if (ctx.portalScope && !ctx.portalScope.canViewLogistics) {
+        return NextResponse.json({ error: "LR access disabled for portal account" }, { status: 403 });
+      }
+
       const [lr] = await db
         .select()
         .from(modLogisticsLrs)
@@ -151,17 +206,42 @@ export async function GET(
         .limit(1);
       if (!lr) return NextResponse.json({ error: "LR not found" }, { status: 404 });
 
+      if (
+        ctx.portalScope &&
+        lr.consignorId !== ctx.portalScope.partyId &&
+        lr.consigneeId !== ctx.portalScope.partyId
+      ) {
+        return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+      }
+
       const [profile] = await db.select().from(tenantProfiles).where(eq(tenantProfiles.tenantId, ctx.tenantId)).limit(1);
-      const [consignor] = await db.select().from(coreParties).where(eq(coreParties.id, lr.consignorId)).limit(1);
-      const [consignee] = await db.select().from(coreParties).where(eq(coreParties.id, lr.consigneeId)).limit(1);
+      const [consignor] = await db
+        .select()
+        .from(coreParties)
+        .where(and(eq(coreParties.id, lr.consignorId), eq(coreParties.tenantId, ctx.tenantId)))
+        .limit(1);
+      const [consignee] = await db
+        .select()
+        .from(coreParties)
+        .where(and(eq(coreParties.id, lr.consigneeId), eq(coreParties.tenantId, ctx.tenantId)))
+        .limit(1);
       const [sig] = lr.docSignatureId
-        ? await db.select().from(coreDocumentSignatures).where(eq(coreDocumentSignatures.docId, lr.docSignatureId)).limit(1)
+        ? await db
+            .select()
+            .from(coreDocumentSignatures)
+            .where(
+              and(
+                eq(coreDocumentSignatures.docId, lr.docSignatureId),
+                eq(coreDocumentSignatures.tenantId, ctx.tenantId),
+              ),
+            )
+            .limit(1)
         : [];
       const docId = lr.docSignatureId ?? "DRAFT";
 
       const pdf = await renderLr3CopyPdfBuffer({
         docId,
-        verifyUrl: `${env.APP_URL}/verify/${docId}`,
+        verifyUrl: lr.docSignatureId ? `${env.APP_URL}/verify/${lr.docSignatureId}` : `${env.APP_URL}/logistics`,
         tenantName: profile?.legalName ?? "OBAF Transport",
         tenantAddress: [profile?.addressLine, profile?.city, profile?.state].filter(Boolean).join(", "),
         tenantPhone: profile?.phone ?? null,
@@ -187,17 +267,18 @@ export async function GET(
         headers: {
           "Content-Type": "application/pdf",
           "Content-Disposition": `inline; filename="${lr.lrNumber.replace(/[^a-zA-Z0-9_-]/g, "_")}-3copy.pdf"`,
-          "Cache-Control": "no-store",
+          "X-Content-Type-Options": "nosniff",
+          "Cache-Control": "no-store, private",
         },
       });
     }
 
     return NextResponse.json({ error: "Unsupported PDF type" }, { status: 400 });
   } catch (err) {
-    const msg = err instanceof Error ? err.message : "Failed to generate PDF";
-    const status = typeof (err as { statusCode?: number }).statusCode === "number"
-      ? (err as { statusCode: number }).statusCode
-      : 500;
-    return NextResponse.json({ error: msg }, { status });
+    if (err instanceof ObafGuardError) {
+      return NextResponse.json({ error: err.message }, { status: err.statusCode });
+    }
+    logger.error({ err }, "PDF generation failed");
+    return NextResponse.json({ error: "Failed to generate PDF document" }, { status: 500 });
   }
 }

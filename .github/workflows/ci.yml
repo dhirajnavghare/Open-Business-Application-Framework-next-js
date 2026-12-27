@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_call:
 
 jobs:
   verify:
@@ -14,17 +15,9 @@ jobs:
         include:
           - db_name: mysql-8.4
             image: mysql:8.4
-            env_root: MYSQL_ROOT_PASSWORD
-            env_db: MYSQL_DATABASE
-            env_user: MYSQL_USER
-            env_pass: MYSQL_PASSWORD
             url_suffix: "?allowPublicKeyRetrieval=true"
           - db_name: mariadb-10.11
             image: mariadb:10.11
-            env_root: MARIADB_ROOT_PASSWORD
-            env_db: MARIADB_DATABASE
-            env_user: MARIADB_USER
-            env_pass: MARIADB_PASSWORD
             url_suffix: ""
     services:
       db:
@@ -47,17 +40,18 @@ jobs:
       BETTER_AUTH_SECRET: ci-only-better-auth-secret-replace-in-production-32chars
       OBAF_MASTER_KEY_HEX: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
       CRON_SECRET: ci-only-cron-secret-32chars-minimum-value
+      APP_URL: http://127.0.0.1:3000
+      BETTER_AUTH_URL: http://127.0.0.1:3000
 
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
-        with:
-          version: 10
       - uses: actions/setup-node@v4
         with:
           node-version: 24
           cache: pnpm
-      - run: pnpm install --frozen-lockfile=false
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm audit --audit-level=high
       - run: pnpm typecheck
       - run: pnpm lint
       - run: pnpm db:migrate
@@ -83,13 +77,17 @@ jobs:
       - uses: gitleaks/gitleaks-action@v2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      - uses: aquasecurity/trivy-action@0.28.0
+      - uses: aquasecurity/trivy-action@0.30.0
         with:
           scan-type: fs
           scanners: vuln,misconfig
-          severity: CRITICAL,HIGH
-          exit-code: "0"
+          severity: CRITICAL
+          exit-code: "1"
       - uses: anchore/sbom-action@v0
         with:
           format: cyclonedx-json
           output-file: obaf-sbom.cdx.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: obaf-sbom
+          path: obaf-sbom.cdx.json

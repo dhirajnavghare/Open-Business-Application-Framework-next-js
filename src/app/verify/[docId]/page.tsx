@@ -1,19 +1,29 @@
+import type { Metadata } from "next";
 import Link from "next/link";
-export const instant = false;
+import { headers } from "next/headers";
 import { eq } from "drizzle-orm";
 import { CheckCircle2, XCircle, ShieldCheck, ArrowLeft } from "lucide-react";
 import { db } from "@/db";
 import { coreDocumentSignatures } from "@/db/schema";
-import { verifyPlatformSignedPayload } from "@/core/crypto";
+import { sha3Hex, verifyPlatformSignedPayload } from "@/core/crypto";
 import type { HybridSignatureV1, SlhDsaAnchorV1 } from "@/core/crypto/types";
+import { checkRateLimit } from "@/core/security/rate-limiter";
+import { canonicalJson } from "@/lib/canonical-json";
 import { Badge, Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { formatINR } from "@/lib/decimal";
 import { formatDateTime } from "@/lib/utils";
 
+export const instant = false;
+
+export const metadata: Metadata = {
+  title: "Verify Quantum-Safe Document",
+  robots: { index: false, follow: false },
+};
+
 /**
  * Public quantum-safe document verification page (`/verify/[docId]`).
- * Cryptographically verifies Hybrid Ed25519 + ML-DSA-65 (and optional SLH-DSA anchor)
- * without leaking sensitive tenant/party PII.
+ * - Rate-limited per IP
+ * - Recomputes and verifies SHA3-256 canonicalPayloadHash AND Hybrid Ed25519 + ML-DSA-65 + SLH-DSA anchor
  */
 export default async function VerifyDocumentPage({
   params,
@@ -22,27 +32,52 @@ export default async function VerifyDocumentPage({
 }) {
   const { docId } = await params;
 
-  const [doc] = await db
-    .select()
-    .from(coreDocumentSignatures)
-    .where(eq(coreDocumentSignatures.docId, docId))
-    .limit(1);
+  const hdrs = await headers();
+  const ip = hdrs.get("x-real-ip") ?? hdrs.get("x-forwarded-for")?.split(",")[0]?.trim() ?? "anon";
+  const rl = await checkRateLimit({ bucketKey: `verify:${ip}`, limit: 60, windowMs: 60_000 });
+
+  if (!rl.allowed) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-slate-100 px-4">
+        <Card className="w-full max-w-md text-center shadow-lg">
+          <CardHeader>
+            <CardTitle>Please wait a moment</CardTitle>
+            <CardDescription>
+              You have checked many documents quickly. Wait one minute and refresh this page.
+            </CardDescription>
+          </CardHeader>
+        </Card>
+      </div>
+    );
+  }
+
+  const validFormat = /^(DOC|LR)-[A-Z0-9]{8,24}$/.test(docId);
+  const [doc] = validFormat
+    ? await db
+        .select()
+        .from(coreDocumentSignatures)
+        .where(eq(coreDocumentSignatures.docId, docId))
+        .limit(1)
+    : [];
 
   if (!doc) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-slate-950 px-4 text-white">
-        <Card className="w-full max-w-lg border-red-200">
+      <div className="flex min-h-screen items-center justify-center bg-slate-100 px-4 py-12">
+        <Card className="w-full max-w-lg border-red-200 shadow-lg">
           <CardHeader className="items-center text-center">
-            <XCircle className="h-12 w-12 text-red-600" />
-            <CardTitle>Document Not Found</CardTitle>
+            <div className="flex h-14 w-14 items-center justify-center rounded-full bg-red-100 text-red-700">
+              <XCircle className="h-8 w-8" aria-hidden="true" />
+            </div>
+            <CardTitle className="mt-2 text-xl">Document Not Found</CardTitle>
             <CardDescription>
-              No signed OBAF verification record exists for ID{" "}
-              <code className="font-mono text-slate-900">{docId}</code>.
+              We could not find a genuine signed record for code{" "}
+              <code className="font-mono font-semibold text-slate-900">{docId.slice(0, 64)}</code>.
+              Please double-check the QR code or contact the business that issued your bill.
             </CardDescription>
           </CardHeader>
           <CardContent className="text-center">
-            <Link href="/" className="inline-flex items-center gap-1.5 text-xs font-medium text-teal-700 hover:underline">
-              <ArrowLeft className="h-3.5 w-3.5" /> Return to OBAF
+            <Link href="/" className="inline-flex items-center gap-1.5 text-sm font-medium text-teal-700 hover:underline">
+              <ArrowLeft className="h-4 w-4" aria-hidden="true" /> Go to OBAF home
             </Link>
           </CardContent>
         </Card>
@@ -50,7 +85,20 @@ export default async function VerifyDocumentPage({
     );
   }
 
-  const canonicalPayload = {
+  // Match signed payload schema (supports docs signed with `issuedAt` AND legacy pre-audit rows)
+  const payloadWithIssuedAt = {
+    currency: doc.currency,
+    docId: doc.docId,
+    docType: doc.docType,
+    issuedAt: new Date(doc.issuedAt).toISOString(),
+    issuerName: doc.issuerName,
+    recipientName: doc.recipientName,
+    refId: doc.refId,
+    refNumber: doc.refNumber,
+    tenantId: doc.tenantId,
+    totalAmount: doc.totalAmount,
+  };
+  const payloadLegacy = {
     currency: doc.currency,
     docId: doc.docId,
     docType: doc.docType,
@@ -62,46 +110,65 @@ export default async function VerifyDocumentPage({
     totalAmount: doc.totalAmount,
   };
 
-  const verification = verifyPlatformSignedPayload(
-    canonicalPayload,
-    doc.signatureHybridJson as unknown as HybridSignatureV1,
-    (doc.anchorSlhJson as unknown as SlhDsaAnchorV1) ?? null,
-  );
+  const hashWithIssuedAt = sha3Hex(canonicalJson(payloadWithIssuedAt));
+  const hashLegacy = sha3Hex(canonicalJson(payloadLegacy));
+  const activePayload =
+    doc.canonicalPayloadHash === hashWithIssuedAt
+      ? payloadWithIssuedAt
+      : doc.canonicalPayloadHash === hashLegacy
+        ? payloadLegacy
+        : null;
 
+  const verification = activePayload
+    ? verifyPlatformSignedPayload(
+        activePayload,
+        doc.signatureHybridJson as unknown as HybridSignatureV1,
+        (doc.anchorSlhJson as unknown as SlhDsaAnchorV1) ?? null,
+      )
+    : { hybridValid: false, slhValid: false };
+
+  const digestMatch = activePayload !== null;
   const isRevoked = Boolean(doc.revokedAt);
-  const valid = !isRevoked && verification.hybridValid && verification.slhValid !== false;
+  const valid =
+    !isRevoked &&
+    digestMatch &&
+    verification.hybridValid &&
+    verification.slhValid === true;
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-slate-950 px-4 py-12">
-      <Card className="w-full max-w-2xl shadow-2xl">
+    <div className="flex min-h-screen items-center justify-center bg-slate-100 px-4 py-12">
+      <Card className="w-full max-w-2xl shadow-xl">
         <CardHeader className="border-b border-slate-100">
-          <div className="flex items-start justify-between gap-4">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
             <div className="flex items-center gap-3">
               {valid ? (
-                <div className="flex h-12 w-12 items-center justify-center rounded-full bg-emerald-100 text-emerald-700">
-                  <CheckCircle2 className="h-7 w-7" />
+                <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-full bg-emerald-100 text-emerald-700">
+                  <CheckCircle2 className="h-8 w-8" aria-hidden="true" />
                 </div>
               ) : (
-                <div className="flex h-12 w-12 items-center justify-center rounded-full bg-red-100 text-red-700">
-                  <XCircle className="h-7 w-7" />
+                <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-full bg-red-100 text-red-700">
+                  <XCircle className="h-8 w-8" aria-hidden="true" />
                 </div>
               )}
               <div>
-                <CardTitle className="text-lg">
+                <CardTitle className="text-xl">
                   {valid
-                    ? "Quantum-Safe Signature Verified"
+                    ? "Genuine — Quantum-Safe Signature Verified"
                     : isRevoked
-                      ? "Document Revoked"
-                      : "Signature Verification FAILED"}
+                      ? "This document has been cancelled"
+                      : "Warning — Signature Verification FAILED"}
                 </CardTitle>
-                <CardDescription>
-                  OBAF Cryptographic Authenticity Receipt • Doc ID:{" "}
-                  <code className="font-mono text-slate-900">{doc.docId}</code>
+                <CardDescription className="mt-1">
+                  {valid
+                    ? "This bill or LR matches the original signed record and has not been altered."
+                    : isRevoked
+                      ? "The business cancelled this document. Ask them for an updated copy."
+                      : "Do not rely on this copy. Please contact the issuing business directly."}
                 </CardDescription>
               </div>
             </div>
-            <Badge variant={valid ? "success" : "danger"}>
-              {valid ? "AUTHENTIC" : isRevoked ? "REVOKED" : "INVALID"}
+            <Badge variant={valid ? "success" : "danger"} className="self-start">
+              {valid ? "GENUINE" : isRevoked ? "CANCELLED" : "INVALID"}
             </Badge>
           </div>
         </CardHeader>
@@ -133,7 +200,7 @@ export default async function VerifyDocumentPage({
             </div>
           </div>
 
-          <div className="rounded-xl border border-teal-200 bg-teal-50/70 p-4 text-xs space-y-2">
+          <div className="space-y-2 rounded-xl border border-teal-200 bg-teal-50/70 p-4 text-xs">
             <div className="flex items-center gap-1.5 font-semibold text-teal-900">
               <ShieldCheck className="h-4 w-4 text-teal-700" />
               Post-Quantum Cryptographic Proof
@@ -144,8 +211,8 @@ export default async function VerifyDocumentPage({
                 <code className="font-mono">hybrid-ed25519-mldsa65</code>
               </div>
               <div>
-                <span className="font-medium">Signing Key:</span>{" "}
-                <code className="font-mono">{doc.keyId}</code>
+                <span className="font-medium">Digest Match:</span>{" "}
+                {digestMatch ? "SHA3-256 MATCH" : "MISMATCH"}
               </div>
               <div>
                 <span className="font-medium">Hybrid Check:</span>{" "}
@@ -153,14 +220,10 @@ export default async function VerifyDocumentPage({
               </div>
               <div>
                 <span className="font-medium">SLH-DSA Anchor:</span>{" "}
-                {verification.slhValid === null
-                  ? "Optional (not attached)"
-                  : verification.slhValid
-                    ? "PASS (FIPS 205)"
-                    : "FAILED"}
+                {verification.slhValid === true ? "PASS (FIPS 205)" : "MISSING / INVALID"}
               </div>
             </div>
-            <div className="pt-1 font-mono text-[10px] break-all text-teal-800">
+            <div className="break-all pt-1 font-mono text-[10px] text-teal-800">
               SHA3-256 Digest: {doc.canonicalPayloadHash}
             </div>
           </div>

@@ -3,12 +3,24 @@
  * Prevents IEEE-754 floating-point drift in money (scale=2) and qty/weight (scale=4).
  */
 
+/**
+ * Parses a decimal string/number into a scaled BigInt integer.
+ * IMPORTANT: When passed a `bigint`, it is assumed to already be scaled by `10^scale`.
+ */
 export function parseScaled(value: string | number | bigint, scale: number): bigint {
   if (typeof value === "bigint") return value;
   const raw = typeof value === "number" ? value.toFixed(scale) : value.trim();
+  if (typeof value === "number" && !Number.isFinite(value)) {
+    throw new Error(`Invalid non-finite decimal value: ${value}`);
+  }
   if (!raw || raw === "-" || raw === "+") return 0n;
   const negative = raw.startsWith("-");
-  const cleaned = raw.replace(/^[+-]/, "").replace(/,/g, "");
+  const unsigned = raw.replace(/^[+-]/, "");
+  // Reject malformed comma grouping like "1,,2,3"
+  if (unsigned.includes(",") && !/^\d{1,3}(,\d{2,3})*(\.\d+)?$/.test(unsigned)) {
+    throw new Error(`Invalid grouped decimal value: "${value}"`);
+  }
+  const cleaned = unsigned.replace(/,/g, "");
   if (!/^\d+(\.\d+)?$/.test(cleaned)) {
     throw new Error(`Invalid decimal value: "${value}"`);
   }
@@ -20,10 +32,14 @@ export function parseScaled(value: string | number | bigint, scale: number): big
   if (roundDigit >= 5) {
     scaled += 1n;
   }
+  if (scaled === 0n) return 0n; // Avoid -0
   return negative ? -scaled : scaled;
 }
 
 export function formatScaled(value: bigint, scale: number): string {
+  if (value === 0n) {
+    return scale === 0 ? "0" : `0.${"0".repeat(scale)}`;
+  }
   const negative = value < 0n;
   const abs = negative ? -value : value;
   if (scale === 0) return `${negative ? "-" : ""}${abs.toString()}`;
@@ -71,6 +87,20 @@ export function mulQtyByRate(qty: string | number, rate: string | number): strin
 }
 
 /**
+ * Exact Mandi weight settlement: (netWeightKg / 100) * ratePerQuintal using pure BigInt math.
+ */
+export function mulWeightKgByQuintalRate(weightKg: string | number, ratePerQuintal: string | number): string {
+  const w = parseScaled(weightKg, 4); // kg * 10^4
+  const r = parseScaled(ratePerQuintal, 2); // rupees * 10^2
+  // (w / 10^4) / 100 * (r / 10^2) * 10^2 = (w * r) / 10^6
+  const prod = w * r;
+  const sign = prod < 0n ? -1n : 1n;
+  const abs = prod < 0n ? -prod : prod;
+  const rounded = (abs + 500_000n) / 1_000_000n;
+  return formatScaled(sign * rounded, 2);
+}
+
+/**
  * Percentage of money (scale 2), e.g., GST 18% or mandi commission 2.5%.
  */
 export function percentOfMoney(amount: string | number, pct: string | number): string {
@@ -81,6 +111,16 @@ export function percentOfMoney(amount: string | number, pct: string | number): s
   const abs = prod < 0n ? -prod : prod;
   const rounded = (abs + 500_000n) / 1_000_000n;
   return formatScaled(sign * rounded, 2);
+}
+
+/**
+ * Splits total GST tax cleanly into CGST + SGST so cgst + sgst ALWAYS equals total tax exactly.
+ */
+export function splitGstHalf(totalTax: string | number): { cgst: string; sgst: string } {
+  const paise = parseScaled(totalTax, 2);
+  const cgst = paise / 2n;
+  const sgst = paise - cgst;
+  return { cgst: formatScaled(cgst, 2), sgst: formatScaled(sgst, 2) };
 }
 
 export function compareMoney(a: string | number, b: string | number): -1 | 0 | 1 {
@@ -95,12 +135,19 @@ export function compareQty(a: string | number, b: string | number): -1 | 0 | 1 {
   return x < y ? -1 : x > y ? 1 : 0;
 }
 
+/**
+ * Exact BigInt-based Indian rupee formatting (avoids float drift and "-₹0.00").
+ */
 export function formatINR(amount: string | number): string {
-  const n = Number(toMoneyString(amount));
-  return new Intl.NumberFormat("en-IN", {
-    style: "currency",
-    currency: "INR",
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  }).format(n);
+  const normalized = toMoneyString(amount);
+  const negative = normalized.startsWith("-");
+  const unsigned = negative ? normalized.slice(1) : normalized;
+  const [intRaw = "0", frac = "00"] = unsigned.split(".");
+  let grouped = intRaw;
+  if (intRaw.length > 3) {
+    const last3 = intRaw.slice(-3);
+    const head = intRaw.slice(0, -3).replace(/\B(?=(\d{2})+(?!\d))/g, ",");
+    grouped = `${head},${last3}`;
+  }
+  return `${negative ? "-" : ""}₹${grouped}.${frac}`;
 }

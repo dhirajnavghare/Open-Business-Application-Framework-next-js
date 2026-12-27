@@ -2,6 +2,7 @@ import { and, eq } from "drizzle-orm";
 import type { DbOrTx } from "@/db";
 import { tenantModules } from "@/db/schema";
 import type { ModuleKey } from "@/core/config/modules";
+import { ensureAllModuleHooksRegistered } from "./bootstrap";
 
 export type HookEventMap = {
   "invoice.finalized": {
@@ -101,6 +102,7 @@ export async function emitHook<E extends HookEventName>(
   payload: HookEventMap[E],
   tx: DbOrTx,
 ): Promise<{ executed: string[]; skipped: string[] }> {
+  ensureAllModuleHooksRegistered();
   const handlers = registry.get(event) ?? [];
   if (handlers.length === 0) {
     return { executed: [], skipped: [] };

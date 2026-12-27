@@ -196,6 +196,7 @@ export function translateTerm(
   key: string,
   fallback: string,
 ): string {
-  const value = terminology?.[key];
-  return value && value.trim().length > 0 ? value : fallback;
+  if (!terminology || !Object.hasOwn(terminology, key)) return fallback;
+  const value = terminology[key];
+  return typeof value === "string" && value.trim().length > 0 ? value : fallback;
 }

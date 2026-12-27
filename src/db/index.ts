@@ -8,13 +8,21 @@ type GlobalWithDb = typeof globalThis & {
 };
 
 function createPool(): mysql.Pool {
-  const uri =
-    process.env.DATABASE_URL ??
-    "mysql://obaf:obaf_dev_password@127.0.0.1:3306/obaf_db";
+  const uri = process.env.DATABASE_URL?.trim();
+  if (!uri && process.env.NODE_ENV === "production") {
+    throw new Error("DATABASE_URL must be configured in production.");
+  }
+  const connectionUri =
+    uri || "mysql://obaf:obaf_dev_password@127.0.0.1:3306/obaf_db";
   // Keep DB_POOL_MAX=5 by default to stay inside Hostinger Shared/Cloud Web Hosting thread limits.
   const connectionLimit = Math.max(1, Math.min(100, Number(process.env.DB_POOL_MAX ?? 5)));
+  const useSsl = process.env.DB_SSL === "true" || process.env.DB_SSL === "1";
+  const rejectUnauthorized =
+    process.env.DB_SSL_REJECT_UNAUTHORIZED !== "false" &&
+    process.env.DB_SSL_REJECT_UNAUTHORIZED !== "0";
+
   return mysql.createPool({
-    uri,
+    uri: connectionUri,
     connectionLimit,
     waitForConnections: true,
     queueLimit: 50,
@@ -23,6 +31,7 @@ function createPool(): mysql.Pool {
     enableKeepAlive: true,
     keepAliveInitialDelay: 10_000,
     decimalNumbers: false,
+    ...(useSsl ? { ssl: { rejectUnauthorized } } : {}),
   });
 }
 

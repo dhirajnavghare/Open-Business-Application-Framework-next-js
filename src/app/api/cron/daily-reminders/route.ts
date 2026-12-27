@@ -1,30 +1,20 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { and, eq } from "drizzle-orm";
+import { and, eq, gte } from "drizzle-orm";
 import { db } from "@/db";
-import { tenantModules, tenants } from "@/db/schema";
-import { getCronSecret } from "@/lib/env";
-import { timingSafeEqualStr } from "@/core/crypto/signatures";
+import { modRecoveryOutbox, tenantModules, tenants } from "@/db/schema";
+import { authorizeCronRequest } from "@/core/security/cron-auth";
 import { getRecoveryWorkspaceData } from "@/modules/whatsapp_recovery/queries";
 import { dispatchReminderRecord } from "@/modules/whatsapp_recovery/actions";
 import { parseRecoveryConfig } from "@/modules/whatsapp_recovery/config";
 
-function authorizeCron(req: NextRequest): boolean {
-  const expected = getCronSecret();
-  const authHeader = req.headers.get("authorization") ?? "";
-  const bearer = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
-  const querySecret = req.nextUrl.searchParams.get("secret") ?? "";
-  const provided = bearer || querySecret;
-  if (!provided) return false;
-  return timingSafeEqualStr(provided, expected);
-}
-
 /**
- * Stateless HTTP Cron endpoint for Hostinger hPanel Cron or Docker cron.
- * Queues multilingual WhatsApp reminders for overdue invoices on tenants with recovery active.
+ * Stateless POST-only HTTP Cron endpoint (Hostinger hPanel Cron or Docker cron).
+ * Deduplicates per (tenantId, invoiceId) per UTC day so retries never spam duplicate WhatsApp messages.
  */
 export async function POST(request: NextRequest) {
-  if (!authorizeCron(request)) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const auth = await authorizeCronRequest(request, "daily-reminders");
+  if (!auth.ok) {
+    return NextResponse.json({ error: auth.message }, { status: auth.status });
   }
 
   const rows = await db
@@ -43,13 +33,37 @@ export async function POST(request: NextRequest) {
       ),
     );
 
+  const dayStartUtc = new Date();
+  dayStartUtc.setUTCHours(0, 0, 0, 0);
+
   let queued = 0;
+  let skippedDuplicates = 0;
+
   for (const r of rows) {
     const cfg = parseRecoveryConfig(r.configJson);
     if (!cfg.autoQueueCronReminders) continue;
     const { overdue } = await getRecoveryWorkspaceData(r.tenantId);
+
     for (const item of overdue) {
       if (item.daysOverdue < cfg.minOverdueDays || !item.phone) continue;
+
+      const existingToday = await db
+        .select({ id: modRecoveryOutbox.id })
+        .from(modRecoveryOutbox)
+        .where(
+          and(
+            eq(modRecoveryOutbox.tenantId, r.tenantId),
+            eq(modRecoveryOutbox.refId, item.invoiceId),
+            gte(modRecoveryOutbox.createdAt, dayStartUtc),
+          ),
+        )
+        .limit(1);
+
+      if (existingToday.length > 0) {
+        skippedDuplicates++;
+        continue;
+      }
+
       await dispatchReminderRecord({
         tenantId: r.tenantId,
         partyId: item.partyId,
@@ -61,15 +75,17 @@ export async function POST(request: NextRequest) {
         amountDue: item.amountDue,
         daysOverdue: item.daysOverdue,
         language: cfg.defaultLanguage,
+        includeUpiQrLink: cfg.includeUpiQrLink,
         actorUserId: "system-cron",
       });
       queued++;
     }
   }
 
-  return NextResponse.json({ ok: true, tenantsChecked: rows.length, queued });
-}
-
-export async function GET(request: NextRequest) {
-  return POST(request);
+  return NextResponse.json({
+    ok: true,
+    tenantsChecked: rows.length,
+    queued,
+    skippedDuplicates,
+  });
 }

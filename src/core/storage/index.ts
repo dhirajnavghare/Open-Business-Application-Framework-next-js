@@ -14,31 +14,48 @@ export interface StorageAdapter {
   getSignedDownloadUrl?(key: string, expiresInSeconds: number): Promise<string>;
 }
 
-function assertSafeLocalKey(baseDir: string, key: string): string {
-  const normalized = path.posix.normalize(key).replace(/^(\.\.(\/|\\|$))+/, "");
-  const resolved = path.resolve(baseDir, normalized);
-  const resolvedBase = path.resolve(baseDir);
-  if (!resolved.startsWith(resolvedBase + path.sep) && resolved !== resolvedBase) {
+async function assertSafeLocalKey(baseDir: string, key: string): Promise<string> {
+  if (!key || key.includes("\0") || key.includes("\\") || path.isAbsolute(key)) {
+    throw new Error("Invalid storage key.");
+  }
+  const segments = key.split("/");
+  if (segments.some((s) => !s || s === "." || s === "..")) {
     throw new Error("Path traversal attempt blocked.");
+  }
+  const resolvedBase = path.resolve(baseDir);
+  const resolved = path.resolve(resolvedBase, ...segments);
+  if (!resolved.startsWith(resolvedBase + path.sep)) {
+    throw new Error("Path traversal attempt blocked.");
+  }
+  try {
+    const realBase = await fs.realpath(resolvedBase);
+    const parentReal = await fs.realpath(path.dirname(resolved));
+    if (!parentReal.startsWith(realBase + path.sep) && parentReal !== realBase) {
+      throw new Error("Symlink escape blocked.");
+    }
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
+      throw err;
+    }
   }
   return resolved;
 }
 
 function createLocalAdapter(uploadDir: string): StorageAdapter {
-  const baseDir = path.resolve(process.cwd(), uploadDir);
+  const baseDir = path.resolve(/*turbopackIgnore: true*/ process.cwd(), uploadDir);
   return {
     driver: "local",
     async put(key, data) {
-      const target = assertSafeLocalKey(baseDir, key);
-      await fs.mkdir(path.dirname(target), { recursive: true });
+      const target = await assertSafeLocalKey(baseDir, key);
+      await fs.mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
       await fs.writeFile(target, data, { mode: 0o600 });
     },
     async get(key) {
-      const target = assertSafeLocalKey(baseDir, key);
+      const target = await assertSafeLocalKey(baseDir, key);
       return fs.readFile(target);
     },
     async delete(key) {
-      const target = assertSafeLocalKey(baseDir, key);
+      const target = await assertSafeLocalKey(baseDir, key);
       await fs.rm(target, { force: true });
     },
   };
@@ -64,12 +81,7 @@ function createS3Adapter(): StorageAdapter {
     driver: "s3",
     async put(key, data, mimeType) {
       await client.send(
-        new PutObjectCommand({
-          Bucket: bucket,
-          Key: key,
-          Body: data,
-          ContentType: mimeType,
-        }),
+        new PutObjectCommand({ Bucket: bucket, Key: key, Body: data, ContentType: mimeType }),
       );
     },
     async get(key) {

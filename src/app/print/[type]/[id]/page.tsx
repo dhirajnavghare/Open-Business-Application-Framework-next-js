@@ -1,25 +1,29 @@
-import { notFound } from "next/navigation";
-export const instant = false;
-import { and, eq } from "drizzle-orm";
+import { notFound, redirect } from "next/navigation";
+import { and, asc, eq } from "drizzle-orm";
 import Link from "next/link";
 import QRCode from "qrcode";
+import { z } from "zod";
 import { db } from "@/db";
 import {
   coreParties,
   modBillingInvoiceLines,
   modBillingInvoices,
+  modBillingMandiSettlements,
   modLogisticsLrs,
   tenantProfiles,
 } from "@/db/schema";
-import { requireAuthenticatedTenant } from "@/core/security/guard";
+import { requireModule } from "@/core/security/guard";
 import { PrintTriggerButton } from "@/components/print-trigger-button";
-import { formatINR } from "@/lib/decimal";
+import { formatINR, subMoney } from "@/lib/decimal";
 import { formatDateShort } from "@/lib/utils";
 import { getEnv } from "@/lib/env";
+
+export const instant = false;
 
 /**
  * Browser-native `@media print` HTML view for OS-level Devanagari shaping
  * and instant 80mm thermal receipt printing.
+ * Enforces Gate 3 module enablement AND portal_client party ownership!
  */
 export default async function PrintDocumentPage({
   params,
@@ -29,38 +33,68 @@ export default async function PrintDocumentPage({
   searchParams: Promise<{ template?: string }>;
 }) {
   const { type, id } = await params;
+  if (!z.string().uuid().safeParse(id).success) notFound();
   const sp = await searchParams;
-  const { ctx } = await requireAuthenticatedTenant();
   const env = getEnv();
 
-  const [profile] = await db
-    .select()
-    .from(tenantProfiles)
-    .where(eq(tenantProfiles.tenantId, ctx.tenantId))
-    .limit(1);
-
   if (type === "invoice") {
+    const { ctx } = await requireModule("billing", { allowPortal: true });
+    if (ctx.portalScope && !ctx.portalScope.canViewBilling) redirect("/portal");
+
+    const [profile] = await db
+      .select()
+      .from(tenantProfiles)
+      .where(eq(tenantProfiles.tenantId, ctx.tenantId))
+      .limit(1);
+
     const [inv] = await db
       .select()
       .from(modBillingInvoices)
       .where(and(eq(modBillingInvoices.id, id), eq(modBillingInvoices.tenantId, ctx.tenantId)))
       .limit(1);
     if (!inv) notFound();
-    const [party] = await db.select().from(coreParties).where(eq(coreParties.id, inv.partyId)).limit(1);
-    const lines = await db.select().from(modBillingInvoiceLines).where(eq(modBillingInvoiceLines.invoiceId, inv.id));
-    const isThermal = sp.template === "thermal_80mm" || inv.printTemplate === "thermal_80mm";
-    const verifyUrl = `${env.APP_URL}/verify/${inv.docSignatureId ?? "DRAFT"}`;
-    const qrDataUrl = await QRCode.toDataURL(verifyUrl, { width: 120, margin: 1 });
+    if (ctx.portalScope && (inv.partyId !== ctx.portalScope.partyId || inv.status === "DRAFT")) {
+      redirect("/portal");
+    }
+
+    const [party] = await db
+      .select()
+      .from(coreParties)
+      .where(and(eq(coreParties.id, inv.partyId), eq(coreParties.tenantId, ctx.tenantId)))
+      .limit(1);
+    const lines = await db
+      .select()
+      .from(modBillingInvoiceLines)
+      .where(and(eq(modBillingInvoiceLines.invoiceId, inv.id), eq(modBillingInvoiceLines.tenantId, ctx.tenantId)))
+      .orderBy(asc(modBillingInvoiceLines.sortOrder));
+    const [mandi] = await db
+      .select()
+      .from(modBillingMandiSettlements)
+      .where(and(eq(modBillingMandiSettlements.invoiceId, inv.id), eq(modBillingMandiSettlements.tenantId, ctx.tenantId)))
+      .limit(1);
+
+    const isThermal = sp.template === "thermal_80mm" || (!sp.template && inv.printTemplate === "thermal_80mm");
+    const qrDataUrl = inv.docSignatureId
+      ? await QRCode.toDataURL(`${env.APP_URL}/verify/${inv.docSignatureId}`, { width: 120, margin: 1 })
+      : null;
+    const balanceDue = subMoney(inv.grandTotal, inv.paidAmount);
+    const upiQr =
+      profile?.upiVpa && Number(balanceDue) > 0
+        ? await QRCode.toDataURL(
+            `upi://pay?pa=${encodeURIComponent(profile.upiVpa)}&pn=${encodeURIComponent(profile.legalName)}&am=${encodeURIComponent(balanceDue)}&cu=INR&tn=${encodeURIComponent(inv.invoiceNumber)}`,
+            { width: 120, margin: 1 },
+          )
+        : null;
 
     return (
       <div className="min-h-screen bg-slate-100 p-6">
         <div className="no-print mx-auto mb-4 flex max-w-3xl items-center justify-between">
-          <Link href="/billing" className="text-xs font-medium text-slate-600 hover:text-slate-900">
-            ← Back to Billing
+          <Link href={ctx.portalScope ? "/portal" : "/billing"} className="text-xs font-medium text-slate-600 hover:text-slate-900">
+            ← Back
           </Link>
           <div className="flex gap-2">
             <a
-              href={`/api/pdf/invoice/${inv.id}?template=${sp.template ?? inv.printTemplate}`}
+              href={`/api/pdf/invoice/${inv.id}?template=${encodeURIComponent(sp.template ?? inv.printTemplate)}`}
               className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium"
             >
               Download PDF
@@ -69,7 +103,7 @@ export default async function PrintDocumentPage({
           </div>
         </div>
         <div
-          className={`print-sheet mx-auto bg-white p-8 shadow-lg border border-slate-200 ${
+          className={`print-sheet mx-auto border border-slate-200 bg-white p-8 shadow-lg ${
             isThermal ? "print-thermal-80mm max-w-[300px] p-4 font-mono text-xs" : "max-w-3xl"
           }`}
         >
@@ -96,44 +130,79 @@ export default async function PrintDocumentPage({
             <div className="text-slate-600">{party?.address} {party?.city}</div>
           </div>
 
-          <table className="w-full border-collapse text-xs">
-            <thead>
-              <tr className="border-y border-slate-300 bg-slate-50">
-                <th className="py-2 text-left">Description</th>
-                <th className="py-2 text-right">Qty</th>
-                <th className="py-2 text-right">Rate</th>
-                <th className="py-2 text-right">Total</th>
-              </tr>
-            </thead>
-            <tbody>
-              {lines.map((l) => (
-                <tr key={l.id} className="border-b border-slate-200">
-                  <td className="py-2">{l.description}</td>
-                  <td className="py-2 text-right font-mono">{l.qty}</td>
-                  <td className="py-2 text-right font-mono">{l.rate}</td>
-                  <td className="py-2 text-right font-mono font-semibold">{formatINR(l.lineTotal)}</td>
+          {mandi ? (
+            <div className="my-4 space-y-1 rounded border border-slate-200 p-3 text-xs">
+              <div><strong>माल / Commodity:</strong> {mandi.commodity}</div>
+              <div><strong>पोती / Bags:</strong> {mandi.bagsCount} | Gross: {mandi.grossWeightKg} kg | Tare: {mandi.tareWeightKg} kg | <strong>Net: {mandi.netWeightKg} kg</strong></div>
+              <div><strong>Rate/Qtl:</strong> {formatINR(mandi.ratePerQuintal)} | Gross Value: {formatINR(mandi.grossValue)}</div>
+              <div>हमाली (Hamali): -{formatINR(mandi.hamaliCharge)} | तुलाई (Tulai): -{formatINR(mandi.tulaiCharge)} | कमिशन ({mandi.commissionPct}%): -{formatINR(mandi.commissionAmount)}</div>
+            </div>
+          ) : (
+            <table className="w-full border-collapse text-xs">
+              <thead>
+                <tr className="border-y border-slate-300 bg-slate-50">
+                  <th className="py-2 text-left">Description</th>
+                  <th className="py-2 text-right">Qty</th>
+                  <th className="py-2 text-right">Rate</th>
+                  <th className="py-2 text-right">Total</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {lines.map((l) => (
+                  <tr key={l.id} className="border-b border-slate-200">
+                    <td className="py-2">{l.description}</td>
+                    <td className="py-2 text-right font-mono">{l.qty}</td>
+                    <td className="py-2 text-right font-mono">{l.rate}</td>
+                    <td className="py-2 text-right font-mono font-semibold">{formatINR(l.lineTotal)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
 
-          <div className="mt-4 ml-auto w-56 space-y-1 text-xs">
+          <div className="mt-4 ml-auto w-60 space-y-1 text-xs">
             <div className="flex justify-between"><span>Subtotal</span><span>{formatINR(inv.subtotal)}</span></div>
+            {Number(inv.discountTotal) > 0 && <div className="flex justify-between"><span>Discount / Deductions</span><span>-{formatINR(inv.discountTotal)}</span></div>}
             {Number(inv.cgstTotal) > 0 && <div className="flex justify-between"><span>CGST</span><span>{formatINR(inv.cgstTotal)}</span></div>}
             {Number(inv.sgstTotal) > 0 && <div className="flex justify-between"><span>SGST</span><span>{formatINR(inv.sgstTotal)}</span></div>}
             {Number(inv.igstTotal) > 0 && <div className="flex justify-between"><span>IGST</span><span>{formatINR(inv.igstTotal)}</span></div>}
+            {Number(inv.roundOff) !== 0 && <div className="flex justify-between"><span>Round Off</span><span>{formatINR(inv.roundOff)}</span></div>}
             <div className="flex justify-between border-t border-slate-900 pt-1.5 text-sm font-bold">
               <span>Grand Total</span><span>{formatINR(inv.grandTotal)}</span>
             </div>
+            <div className="flex justify-between text-emerald-700"><span>Paid</span><span>{formatINR(inv.paidAmount)}</span></div>
+            <div className="flex justify-between font-semibold"><span>Balance Due</span><span>{formatINR(balanceDue)}</span></div>
           </div>
+
+          {inv.notes && <p className="mt-4 text-xs text-slate-600"><strong>Notes:</strong> {inv.notes}</p>}
 
           <div className="mt-6 flex items-center justify-between border-t border-slate-200 pt-4 text-[10px] text-slate-600">
             <div>
-              <div className="font-semibold text-teal-800">Quantum-Safe Verified (Ed25519 + ML-DSA-65)</div>
-              <div className="font-mono">{inv.docSignatureId ?? "DRAFT"}</div>
+              {inv.docSignatureId ? (
+                <>
+                  <div className="font-semibold text-teal-800">Quantum-Safe Verified (Ed25519 + ML-DSA-65)</div>
+                  <div className="font-mono">{inv.docSignatureId}</div>
+                </>
+              ) : (
+                <div className="font-semibold text-amber-700">Unsigned Draft — Finalize to generate PQC seal</div>
+              )}
             </div>
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img src={qrDataUrl} alt="Verify QR" className="h-20 w-20" />
+            <div className="flex gap-3">
+              {upiQr && (
+                <div className="text-center">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img src={upiQr} alt="UPI Pay QR" className="h-20 w-20" />
+                  <div>Scan to Pay</div>
+                </div>
+              )}
+              {qrDataUrl && (
+                <div className="text-center">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img src={qrDataUrl} alt="PQC Verification QR" className="h-20 w-20" />
+                  <div>Verify PQC</div>
+                </div>
+              )}
+            </div>
           </div>
         </div>
       </div>
@@ -141,23 +210,62 @@ export default async function PrintDocumentPage({
   }
 
   if (type === "lr") {
+    const { ctx } = await requireModule("logistics_lr", { allowPortal: true });
+    if (ctx.portalScope && !ctx.portalScope.canViewLogistics) redirect("/portal");
+
+    const [profile] = await db
+      .select()
+      .from(tenantProfiles)
+      .where(eq(tenantProfiles.tenantId, ctx.tenantId))
+      .limit(1);
+
     const [lr] = await db
       .select()
       .from(modLogisticsLrs)
       .where(and(eq(modLogisticsLrs.id, id), eq(modLogisticsLrs.tenantId, ctx.tenantId)))
       .limit(1);
     if (!lr) notFound();
-    const [consignor] = await db.select().from(coreParties).where(eq(coreParties.id, lr.consignorId)).limit(1);
-    const [consignee] = await db.select().from(coreParties).where(eq(coreParties.id, lr.consigneeId)).limit(1);
+    if (
+      ctx.portalScope &&
+      lr.consignorId !== ctx.portalScope.partyId &&
+      lr.consigneeId !== ctx.portalScope.partyId
+    ) {
+      redirect("/portal");
+    }
+
+    const [consignor] = await db
+      .select()
+      .from(coreParties)
+      .where(and(eq(coreParties.id, lr.consignorId), eq(coreParties.tenantId, ctx.tenantId)))
+      .limit(1);
+    const [consignee] = await db
+      .select()
+      .from(coreParties)
+      .where(and(eq(coreParties.id, lr.consigneeId), eq(coreParties.tenantId, ctx.tenantId)))
+      .limit(1);
+    const qrDataUrl = lr.docSignatureId
+      ? await QRCode.toDataURL(`${env.APP_URL}/verify/${lr.docSignatureId}`, { width: 100, margin: 1 })
+      : null;
+
     const copies = ["CONSIGNOR COPY", "CONSIGNEE COPY", "DRIVER / OFFICE COPY"];
     return (
-      <div className="min-h-screen bg-slate-100 p-6 space-y-6">
+      <div className="min-h-screen space-y-6 bg-slate-100 p-6">
         <div className="no-print mx-auto flex max-w-3xl justify-between">
-          <Link href="/logistics" className="text-xs font-medium text-slate-600">← Back to Logistics</Link>
-          <PrintTriggerButton />
+          <Link href={ctx.portalScope ? "/portal" : "/logistics"} className="text-xs font-medium text-slate-600">
+            ← Back
+          </Link>
+          <div className="flex gap-2">
+            <a
+              href={`/api/pdf/lr/${lr.id}`}
+              className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium"
+            >
+              Download 3-Copy PDF
+            </a>
+            <PrintTriggerButton />
+          </div>
         </div>
         {copies.map((copy, idx) => (
-          <div key={copy} className={`print-sheet mx-auto max-w-3xl bg-white p-8 border border-slate-200 shadow ${idx < 2 ? "print-page-break" : ""}`}>
+          <div key={copy} className={`print-sheet mx-auto max-w-3xl border border-slate-200 bg-white p-8 shadow ${idx < 2 ? "print-page-break" : ""}`}>
             <div className="flex justify-between border-b-2 border-teal-700 pb-3">
               <div>
                 <h2 className="text-lg font-bold text-teal-800">{profile?.legalName}</h2>
@@ -173,9 +281,23 @@ export default async function PrintDocumentPage({
               <div><strong>Consignor:</strong> {consignor?.name}</div>
               <div><strong>Consignee:</strong> {consignee?.name}</div>
               <div><strong>Goods:</strong> {lr.descriptionOfGoods}</div>
-              <div><strong>Packages / Wt:</strong> {lr.packagesCount} pkgs / {lr.chargedWeightKg} kg</div>
+              <div><strong>Packages:</strong> {lr.packagesCount} pkgs | Actual: {lr.actualWeightKg} kg | Charged: {lr.chargedWeightKg} kg</div>
             </div>
-            <div className="mt-4 text-right text-sm font-bold">Total Freight: {formatINR(lr.totalFreight)}</div>
+            <div className="mt-4 ml-auto w-56 space-y-1 text-xs">
+              <div className="flex justify-between"><span>Freight</span><span>{formatINR(lr.freightAmount)}</span></div>
+              <div className="flex justify-between"><span>Hamali</span><span>{formatINR(lr.hamaliAmount)}</span></div>
+              <div className="flex justify-between"><span>Docket Charge</span><span>{formatINR(lr.docketCharge)}</span></div>
+              <div className="flex justify-between border-t border-slate-900 pt-1 text-sm font-bold">
+                <span>Total Freight</span><span>{formatINR(lr.totalFreight)}</span>
+              </div>
+            </div>
+            {qrDataUrl && (
+              <div className="mt-4 flex items-center justify-between border-t border-slate-200 pt-3 text-[10px] text-slate-600">
+                <span className="font-mono">PQC Seal: {lr.docSignatureId}</span>
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img src={qrDataUrl} alt="LR PQC Verification QR" className="h-16 w-16" />
+              </div>
+            )}
           </div>
         ))}
       </div>

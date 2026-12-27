@@ -56,11 +56,20 @@ function parsePhc(phc: string): { m: number; t: number; p: number; salt: Uint8Ar
       return [k, Number(v)];
     }),
   ) as Record<string, number>;
-  if (!params.m || !params.t || !params.p) return null;
+  const m = params.m;
+  const t = params.t;
+  const p = params.p;
+  if (
+    !m || !t || !p ||
+    !Number.isInteger(m) || !Number.isInteger(t) || !Number.isInteger(p) ||
+    m < 1024 || m > 262_144 || t < 1 || t > 16 || p < 1 || p > 16
+  ) {
+    return null;
+  }
   return {
-    m: params.m,
-    t: params.t,
-    p: params.p,
+    m,
+    t,
+    p,
     salt: fromB64NoPad(saltStr),
     hash: fromB64NoPad(hashStr),
   };
@@ -109,7 +118,15 @@ function aes256GcmDecrypt(
   if (key.byteLength !== 32) {
     throw new Error(`AES-256-GCM requires a 32-byte key, got ${key.byteLength}`);
   }
-  const decipher = nodeCrypto.createDecipheriv("aes-256-gcm", key, iv);
+  if (iv.byteLength !== 12) {
+    throw new Error(`AES-256-GCM requires a 12-byte IV, got ${iv.byteLength}`);
+  }
+  if (tag.byteLength !== 16) {
+    throw new Error(`AES-256-GCM requires a 16-byte authentication tag, got ${tag.byteLength}`);
+  }
+  const decipher = nodeCrypto.createDecipheriv("aes-256-gcm", key, iv, {
+    authTagLength: 16,
+  });
   if (aad) decipher.setAAD(aad);
   decipher.setAuthTag(tag);
   return new Uint8Array(Buffer.concat([decipher.update(ct), decipher.final()]));

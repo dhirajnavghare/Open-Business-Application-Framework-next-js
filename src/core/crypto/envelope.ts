@@ -1,7 +1,7 @@
 import nodeCrypto from "node:crypto";
 import { and, desc, eq, isNull } from "drizzle-orm";
 import { db, type DbOrTx } from "@/db";
-import { tenantCryptoKeys } from "@/db/schema";
+import { tenantCryptoKeys, tenants } from "@/db/schema";
 import { getMasterKeyBytes } from "@/lib/env";
 import { canonicalJson } from "@/lib/canonical-json";
 import { getActiveCryptoProvider } from "./provider";
@@ -37,14 +37,20 @@ type MasterKeyring = {
   slhPriv: SlhDsaPrivateKey;
 };
 
+let cachedMasterKeyHex: string | null = null;
+let cachedMasterRing: MasterKeyring | null = null;
+
 /**
- * Deterministically derives the Platform Master Hybrid KEM, Hybrid Signing, and SLH-DSA Root
- * keypairs from OBAF_MASTER_KEY_HEX via HKDF-SHA-512. Ensures zero root private keys need to sit
- * unencrypted in the database and works identically on shared hosting & containerized VPS nodes.
+ * Deterministically derives (and caches per master key) the Platform Master Hybrid KEM,
+ * Hybrid Signing, and SLH-DSA Root keypairs from OBAF_MASTER_KEY_HEX via HKDF-SHA-512.
  */
 export function getPlatformMasterKeyring(): MasterKeyring {
   const provider = getActiveCryptoProvider();
   const master = getMasterKeyBytes();
+  const masterHex = `${provider.name}:${master.toString("hex")}`;
+  if (cachedMasterRing && cachedMasterKeyHex === masterHex) {
+    return cachedMasterRing;
+  }
   const salt = provider.sha3_256(new TextEncoder().encode("obaf-master-keyring-salt-v1"));
 
   const x25519Priv = provider.hkdfSha512(master, salt, new TextEncoder().encode("obaf-master-x25519-v1"), 32);
@@ -59,7 +65,7 @@ export function getPlatformMasterKeyring(): MasterKeyring {
   const mldsaKp = provider.mlDsa65Keygen(mldsaSeed);
   const slhKp = provider.slhDsa128sKeygen(slhSeed);
 
-  return {
+  cachedMasterRing = {
     kemKid: PLATFORM_KEM_KID,
     kemPub: { x25519Pub: x25519Kp.publicKey, mlkem768Pub: mlkemKp.publicKey },
     kemPriv: { x25519Priv: x25519Kp.privateKey, mlkem768Seed: mlkemKp.seed },
@@ -70,6 +76,8 @@ export function getPlatformMasterKeyring(): MasterKeyring {
     slhPub: { publicKey: slhKp.publicKey },
     slhPriv: { secretKey: slhKp.secretKey },
   };
+  cachedMasterKeyHex = masterHex;
+  return cachedMasterRing;
 }
 
 function buildAadBytes(ctx: FieldAadContext): Uint8Array {
@@ -78,17 +86,51 @@ function buildAadBytes(ctx: FieldAadContext): Uint8Array {
   );
 }
 
-// Short-lived in-memory DEK cache (cleared on rotation) to minimize DB reads on shared hosts.
+// Bounded short-lived LRU DEK cache returning defensive copies and zeroing buffers on eviction.
+const MAX_DEK_CACHE = 512;
 const dekCache = new Map<string, { dek: Uint8Array; expiresAt: number }>();
-const DEK_CACHE_TTL_MS = 60_000;
+const DEK_CACHE_TTL_MS = 30_000;
+
+function cacheDek(key: string, dek: Uint8Array) {
+  const existing = dekCache.get(key);
+  if (existing) {
+    existing.dek.fill(0);
+    dekCache.delete(key);
+  }
+  if (dekCache.size >= MAX_DEK_CACHE) {
+    const oldest = dekCache.keys().next().value;
+    if (oldest) {
+      dekCache.get(oldest)?.dek.fill(0);
+      dekCache.delete(oldest);
+    }
+  }
+  dekCache.set(key, { dek: new Uint8Array(dek), expiresAt: Date.now() + DEK_CACHE_TTL_MS });
+}
+
+function readCachedDek(key: string): Uint8Array | null {
+  const entry = dekCache.get(key);
+  if (!entry) return null;
+  if (entry.expiresAt <= Date.now()) {
+    entry.dek.fill(0);
+    dekCache.delete(key);
+    return null;
+  }
+  dekCache.delete(key);
+  dekCache.set(key, entry);
+  return new Uint8Array(entry.dek);
+}
 
 export function clearDekCache(tenantId?: string) {
   if (!tenantId) {
+    for (const v of dekCache.values()) v.dek.fill(0);
     dekCache.clear();
     return;
   }
-  for (const key of dekCache.keys()) {
-    if (key.startsWith(`${tenantId}:`)) dekCache.delete(key);
+  for (const [key, val] of dekCache.entries()) {
+    if (key.startsWith(`${tenantId}:`)) {
+      val.dek.fill(0);
+      dekCache.delete(key);
+    }
   }
 }
 
@@ -161,6 +203,14 @@ export async function ensureTenantDek(
   tenantId: string,
   conn: DbOrTx = db,
 ): Promise<{ kid: string; dek: Uint8Array; keyVersion: number }> {
+  // Serialize initial DEK creation/rotation per tenant row to avoid duplicate ACTIVE DEKs
+  await conn
+    .select({ id: tenants.id })
+    .from(tenants)
+    .where(eq(tenants.id, tenantId))
+    .limit(1)
+    .for("update");
+
   const existing = await conn
     .select()
     .from(tenantCryptoKeys)
@@ -180,9 +230,9 @@ export async function ensureTenantDek(
   if (existing[0]) {
     const row = existing[0];
     const cacheKey = `${tenantId}:${row.kid}`;
-    const cached = dekCache.get(cacheKey);
-    if (cached && cached.expiresAt > Date.now()) {
-      return { kid: row.kid, dek: cached.dek, keyVersion: row.keyVersion };
+    const cached = readCachedDek(cacheKey);
+    if (cached) {
+      return { kid: row.kid, dek: cached, keyVersion: row.keyVersion };
     }
     const wrapped = row.wrappedSecretJson as unknown as WrappedKeyEnvelopeV1;
     const dek = unwrapKeyHybrid(
@@ -192,7 +242,7 @@ export async function ensureTenantDek(
       `tenant-dek:${tenantId}:v${row.keyVersion}`,
       provider,
     );
-    dekCache.set(cacheKey, { dek, expiresAt: Date.now() + DEK_CACHE_TTL_MS });
+    cacheDek(cacheKey, dek);
     return { kid: row.kid, dek, keyVersion: row.keyVersion };
   }
 
@@ -233,7 +283,7 @@ export async function ensureTenantDek(
     wrappedSecretJson: wrapped as unknown as Record<string, unknown>,
   });
 
-  dekCache.set(`${tenantId}:${kid}`, { dek, expiresAt: Date.now() + DEK_CACHE_TTL_MS });
+  cacheDek(`${tenantId}:${kid}`, dek);
   return { kid, dek, keyVersion: nextVersion };
 }
 
@@ -243,9 +293,9 @@ async function getTenantDekByKid(
   conn: DbOrTx = db,
 ): Promise<Uint8Array> {
   const cacheKey = `${tenantId}:${kid}`;
-  const cached = dekCache.get(cacheKey);
-  if (cached && cached.expiresAt > Date.now()) {
-    return cached.dek;
+  const cached = readCachedDek(cacheKey);
+  if (cached) {
+    return cached;
   }
   const rows = await conn
     .select()
@@ -272,7 +322,7 @@ async function getTenantDekByKid(
     ring.kemPub,
     `tenant-dek:${tenantId}:v${row.keyVersion}`,
   );
-  dekCache.set(cacheKey, { dek, expiresAt: Date.now() + DEK_CACHE_TTL_MS });
+  cacheDek(cacheKey, dek);
   return dek;
 }
 
@@ -408,10 +458,17 @@ export function verifyPlatformSignedPayload(
   return { hybridValid, slhValid };
 }
 
+/**
+ * Keyed HMAC-SHA256 IP hashing (pepper derived via HKDF from OBAF_MASTER_KEY_HEX)
+ * so IPv4 addresses cannot be rainbow-table reversed from audit logs.
+ */
 export function hashIp(ip: string | null | undefined): string | null {
   if (!ip) return null;
   const provider = getActiveCryptoProvider();
-  return provider.sha3_256Hex(`obaf-ip:${ip}`);
+  const master = getMasterKeyBytes();
+  const salt = provider.sha3_256(new TextEncoder().encode("obaf-ip-hash-salt-v1"));
+  const subkey = provider.hkdfSha512(master, salt, new TextEncoder().encode("obaf-ip-hmac-v1"), 32);
+  return nodeCrypto.createHmac("sha256", subkey).update(ip.trim()).digest("hex");
 }
 
 export function sha3Hex(input: string | Uint8Array): string {

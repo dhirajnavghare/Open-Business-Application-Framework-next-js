@@ -1,9 +1,9 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
-import { Grid3x3, Map, Zap, ZoomIn, ZoomOut, Plus, CheckCircle2 } from "lucide-react";
+import { CheckCircle2, Grid3x3, Map as MapIcon, Plus, RotateCcw, Zap, ZoomIn, ZoomOut } from "lucide-react";
 import {
   bookUnitAction,
   createUnitGroupAction,
@@ -14,6 +14,7 @@ import { useTerminology } from "@/components/providers/terminology-provider";
 import { Button } from "@/components/ui/button";
 import { Badge, Card, CardContent, CardDescription, CardHeader, CardTitle, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/card";
 import { Input, Label, Select } from "@/components/ui/fields";
+import { ConfirmDialog, EmptyState, InlineHint, TabBar } from "@/components/ui/ux";
 import { formatINR } from "@/lib/decimal";
 import { formatDateTime } from "@/lib/utils";
 
@@ -60,11 +61,19 @@ type UnitsProps = {
 };
 
 const STATUS_STYLE: Record<string, string> = {
-  AVAILABLE: "bg-emerald-50 border-emerald-400 text-emerald-900",
-  HELD: "bg-amber-50 border-amber-400 text-amber-900",
-  OCCUPIED: "bg-sky-50 border-sky-400 text-sky-900",
+  AVAILABLE: "bg-emerald-50 border-emerald-500 text-emerald-950 hover:bg-emerald-100",
+  HELD: "bg-amber-50 border-amber-500 text-amber-950 hover:bg-amber-100",
+  OCCUPIED: "bg-sky-50 border-sky-500 text-sky-950",
   SOLD: "bg-slate-200 border-slate-500 text-slate-800",
-  MAINTENANCE: "bg-red-50 border-red-300 text-red-800",
+  MAINTENANCE: "bg-red-50 border-red-400 text-red-900",
+};
+
+const STATUS_LABEL: Record<string, string> = {
+  AVAILABLE: "Open",
+  HELD: "On Hold",
+  OCCUPIED: "Booked",
+  SOLD: "Sold",
+  MAINTENANCE: "Repair",
 };
 
 const SVG_FILL: Record<string, string> = {
@@ -94,6 +103,7 @@ export function UnitsWorkspace({
   const [selectedUnitId, setSelectedUnitId] = useState<string | null>(null);
   const [zoom, setZoom] = useState(1);
   const [busy, setBusy] = useState(false);
+  const [releaseTarget, setReleaseTarget] = useState<{ id: string; code: string } | null>(null);
 
   // Booking form
   const [partyId, setPartyId] = useState(parties[0]?.id ?? "");
@@ -116,13 +126,29 @@ export function UnitsWorkspace({
   const [ratePerUnit, setRatePerUnit] = useState(String(defaultElectricityRate));
 
   const activeGroup = groups.find((g) => g.id === selectedGroupId) ?? groups[0];
-  const groupUnits = activeGroup ? units.filter((u) => u.groupId === activeGroup.id) : [];
+  const groupUnits = useMemo(
+    () => (activeGroup ? units.filter((u) => u.groupId === activeGroup.id) : []),
+    [activeGroup, units],
+  );
   const selectedUnit = units.find((u) => u.id === selectedUnitId);
+
+  const counts = useMemo(
+    () => ({
+      available: groupUnits.filter((u) => u.status === "AVAILABLE").length,
+      held: groupUnits.filter((u) => u.status === "HELD").length,
+      occupied: groupUnits.filter((u) => u.status === "OCCUPIED").length,
+      sold: groupUnits.filter((u) => u.status === "SOLD").length,
+    }),
+    [groupUnits],
+  );
+
+  const meterConsumed = Math.max(0, (Number(currRead) || 0) - (Number(prevRead) || 0));
+  const meterTotal = meterConsumed * (Number(ratePerUnit) || 0);
 
   const handleBook = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedUnit || !partyId) {
-      toast.error(`Select an available ${unitTerm} and ${partyTerm}.`);
+      toast.error(`Please select an open ${unitTerm.toLowerCase()} and ${partyTerm.toLowerCase()}.`);
       return;
     }
     setBusy(true);
@@ -144,11 +170,11 @@ export function UnitsWorkspace({
         depositAmount: 0,
         confirmImmediately: confirmNow,
       });
-      toast.success(`${res.bookingNumber} locked atomically (${res.status})!`);
+      toast.success(`Saved booking ${res.bookingNumber} (${confirmNow ? "Confirmed" : "On Hold"}).`);
       setSelectedUnitId(null);
       router.refresh();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Booking failed");
+      toast.error(err instanceof Error ? err.message : "Could not complete this booking.");
     } finally {
       setBusy(false);
     }
@@ -159,19 +185,19 @@ export function UnitsWorkspace({
     setBusy(true);
     try {
       const res = await createUnitGroupAction({
-        name: gName,
+        name: gName.trim(),
         groupType: gType,
         unitCount: Number(gCount),
-        prefix: gPrefix,
+        prefix: gPrefix.trim() || "U",
         monthlyRent: 1000,
       });
-      toast.success("Unit layout created.");
+      toast.success("Layout created and opened.");
       setSelectedGroupId(res.groupId);
       setGName("");
       setTab("grid");
       router.refresh();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed");
+      toast.error(err instanceof Error ? err.message : "Could not create layout.");
     } finally {
       setBusy(false);
     }
@@ -184,28 +210,30 @@ export function UnitsWorkspace({
     try {
       const res = await recordMeterReadingAction({
         groupId: activeGroup.id,
-        meterCode,
+        meterCode: meterCode.trim(),
         previousReading: Number(prevRead),
         currentReading: Number(currRead),
         ratePerUnit: Number(ratePerUnit),
       });
-      toast.success(`Total ₹${res.totalCharge} split across ${res.splitCount} occupant(s) → ₹${res.perOccupantShare} each!`);
+      toast.success(`Split ${formatINR(res.totalCharge)} across ${res.splitCount} occupants (${formatINR(res.perOccupantShare)} each).`);
       router.refresh();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Meter split failed");
+      toast.error(err instanceof Error ? err.message : "Could not calculate electricity split.");
     } finally {
       setBusy(false);
     }
   };
 
-  const handleRelease = async (id: string) => {
+  const handleConfirmRelease = async () => {
+    if (!releaseTarget) return;
     setBusy(true);
     try {
-      await releaseUnitHoldAction(id);
-      toast.success("Hold released — unit is now AVAILABLE.");
+      await releaseUnitHoldAction(releaseTarget.id);
+      toast.success(`${releaseTarget.code} is now open for booking again.`);
+      setReleaseTarget(null);
       router.refresh();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Release failed");
+      toast.error(err instanceof Error ? err.message : "Could not release hold.");
     } finally {
       setBusy(false);
     }
@@ -213,55 +241,106 @@ export function UnitsWorkspace({
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+      <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-slate-900">
-            {t("units", "Units, Seats & Plot Map")}
+            {t("units", "Seats, Rooms & Plot Map")}
           </h1>
-          <p className="text-sm text-slate-500">
-            InnoDB row-locked (<code className="font-mono">SELECT ... FOR UPDATE</code>) zero-double-booking guarantee + sub-meter auto-split.
+          <p className="mt-1 text-sm text-slate-600">
+            Tap any open tile to hold or confirm—two staff members can never double-book the same {unitTerm.toLowerCase()}.
           </p>
         </div>
-        <div className="flex flex-wrap gap-2">
-          <Button size="sm" variant={tab === "grid" ? "default" : "outline"} onClick={() => setTab("grid")}>
-            {gridMode === "PLOT_LAYOUT" ? <Map className="h-3.5 w-3.5" /> : <Grid3x3 className="h-3.5 w-3.5" />} Visual Map
-          </Button>
-          <Button size="sm" variant={tab === "bookings" ? "default" : "outline"} onClick={() => setTab("bookings")}>Bookings</Button>
-          <Button size="sm" variant={tab === "meters" ? "default" : "outline"} onClick={() => setTab("meters")}><Zap className="h-3.5 w-3.5" /> Sub-Meters</Button>
-          <Button size="sm" variant={tab === "create" ? "default" : "outline"} onClick={() => setTab("create")}><Plus className="h-3.5 w-3.5" /> New Layout</Button>
-        </div>
+        <TabBar
+          ariaLabel="Booking sections"
+          active={tab}
+          onChange={setTab}
+          tabs={[
+            { key: "grid", label: "Visual Map", icon: gridMode === "PLOT_LAYOUT" ? MapIcon : Grid3x3 },
+            { key: "bookings", label: "Bookings", badge: bookings.length },
+            { key: "meters", label: "Electricity Split", icon: Zap },
+            { key: "create", label: "New Layout", icon: Plus },
+          ]}
+        />
       </div>
 
       {tab === "grid" && (
         <div className="grid gap-6 lg:grid-cols-3">
           <Card className="lg:col-span-2">
-            <CardHeader className="flex flex-row items-center justify-between gap-2 pb-3">
-              <div className="flex items-center gap-2">
-                <Select value={activeGroup?.id ?? ""} onChange={(e) => setSelectedGroupId(e.target.value)} className="h-8 w-56">
-                  {groups.map((g) => <option key={g.id} value={g.id}>{g.name} ({g.groupType})</option>)}
-                </Select>
+            <CardHeader className="space-y-3 pb-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                {groups.length > 0 ? (
+                  <Select
+                    aria-label="Choose floor or layout"
+                    value={activeGroup?.id ?? ""}
+                    onChange={(e) => setSelectedGroupId(e.target.value)}
+                    className="sm:w-64"
+                  >
+                    {groups.map((g) => (
+                      <option key={g.id} value={g.id}>
+                        {g.name}
+                      </option>
+                    ))}
+                  </Select>
+                ) : (
+                  <CardTitle>Visual Map</CardTitle>
+                )}
+                {activeGroup?.groupType === "PLOT_LAYOUT" && (
+                  <div className="flex items-center gap-1">
+                    <Button size="icon" variant="outline" aria-label="Zoom out plot map" onClick={() => setZoom((z) => Math.max(0.6, Number((z - 0.15).toFixed(2))))}>
+                      <ZoomOut className="h-4 w-4" />
+                    </Button>
+                    <span className="w-12 text-center text-xs font-medium text-slate-700">{Math.round(zoom * 100)}%</span>
+                    <Button size="icon" variant="outline" aria-label="Zoom in plot map" onClick={() => setZoom((z) => Math.min(2, Number((z + 0.15).toFixed(2))))}>
+                      <ZoomIn className="h-4 w-4" />
+                    </Button>
+                    <Button size="icon" variant="ghost" aria-label="Reset zoom" onClick={() => setZoom(1)}>
+                      <RotateCcw className="h-4 w-4" />
+                    </Button>
+                  </div>
+                )}
               </div>
-              {activeGroup?.groupType === "PLOT_LAYOUT" && (
-                <div className="flex gap-1">
-                  <Button size="icon" variant="outline" onClick={() => setZoom((z) => Math.max(0.6, z - 0.15))}><ZoomOut className="h-4 w-4" /></Button>
-                  <Button size="icon" variant="outline" onClick={() => setZoom((z) => Math.min(2, z + 0.15))}><ZoomIn className="h-4 w-4" /></Button>
+              {groupUnits.length > 0 && (
+                <div className="flex flex-wrap gap-2 text-xs" aria-label="Map legend">
+                  <Badge variant="success">● Open: {counts.available}</Badge>
+                  <Badge variant="warning">◐ On Hold: {counts.held}</Badge>
+                  <Badge variant="info">■ Booked: {counts.occupied}</Badge>
+                  <Badge variant="secondary">✓ Sold: {counts.sold}</Badge>
                 </div>
               )}
             </CardHeader>
             <CardContent>
-              {activeGroup?.groupType === "PLOT_LAYOUT" ? (
-                <div className="overflow-auto rounded-lg border border-slate-200 bg-slate-50 p-3">
+              {groupUnits.length === 0 ? (
+                <EmptyState
+                  icon={Grid3x3}
+                  title="No layout created yet"
+                  description="Create your first room, floor, or plot layout to start accepting bookings."
+                  actionLabel="Create New Layout"
+                  onAction={() => setTab("create")}
+                />
+              ) : activeGroup?.groupType === "PLOT_LAYOUT" ? (
+                <div className="overflow-auto rounded-xl border border-slate-200 bg-slate-50 p-3">
                   <svg
                     width={activeGroup.layoutWidth * zoom}
                     height={activeGroup.layoutHeight * zoom}
                     viewBox={`0 0 ${activeGroup.layoutWidth} ${activeGroup.layoutHeight}`}
                     className="mx-auto"
+                    role="group"
+                    aria-label={activeGroup.name}
                   >
                     {groupUnits.map((u) => (
                       <g
                         key={u.id}
+                        role="button"
+                        tabIndex={0}
+                        aria-label={`${u.code}, ${STATUS_LABEL[u.status] ?? u.status}`}
                         onClick={() => setSelectedUnitId(u.id)}
-                        className="cursor-pointer"
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            setSelectedUnitId(u.id);
+                          }
+                        }}
+                        className="cursor-pointer focus:outline-none"
                       >
                         <rect
                           x={u.svgX}
@@ -276,33 +355,30 @@ export function UnitsWorkspace({
                         <text x={u.svgX + u.svgW / 2} y={u.svgY + u.svgH / 2 - 4} textAnchor="middle" fontSize="11" fontWeight="bold" fill="#0f172a">
                           {u.code}
                         </text>
-                        <text x={u.svgX + u.svgW / 2} y={u.svgY + u.svgH / 2 + 11} textAnchor="middle" fontSize="8" fill="#475569">
-                          {u.status}
+                        <text x={u.svgX + u.svgW / 2} y={u.svgY + u.svgH / 2 + 11} textAnchor="middle" fontSize="9" fill="#334155">
+                          {STATUS_LABEL[u.status] ?? u.status}
                         </text>
                       </g>
                     ))}
                   </svg>
                 </div>
               ) : (
-                <div className="grid grid-cols-4 gap-2 sm:grid-cols-6 md:grid-cols-8">
+                <div className="grid grid-cols-3 gap-2.5 sm:grid-cols-5 md:grid-cols-6 lg:grid-cols-7">
                   {groupUnits.map((u) => (
                     <button
                       type="button"
                       key={u.id}
                       onClick={() => setSelectedUnitId(u.id)}
-                      className={`rounded-lg border p-2.5 text-center transition cursor-pointer ${
+                      aria-label={`${u.code}, ${STATUS_LABEL[u.status] ?? u.status}`}
+                      aria-pressed={selectedUnitId === u.id}
+                      className={`min-h-[56px] rounded-xl border-2 p-2 text-center transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--obaf-primary)] ${
                         STATUS_STYLE[u.status] ?? "bg-slate-50 border-slate-300"
-                      } ${selectedUnitId === u.id ? "ring-2 ring-[var(--obaf-primary)]" : ""}`}
+                      } ${selectedUnitId === u.id ? "ring-2 ring-[var(--obaf-primary)] ring-offset-1" : ""}`}
                     >
-                      <div className="font-mono text-xs font-bold">{u.code}</div>
-                      <div className="text-[9px] font-medium uppercase">{u.status}</div>
+                      <div className="font-mono text-sm font-bold">{u.code}</div>
+                      <div className="text-[10px] font-semibold uppercase">{STATUS_LABEL[u.status] ?? u.status}</div>
                     </button>
                   ))}
-                </div>
-              )}
-              {groupUnits.length === 0 && (
-                <div className="py-10 text-center text-sm text-slate-500">
-                  No layout created yet. Click &ldquo;New Layout&rdquo; to generate seats, beds, or plots.
                 </div>
               )}
             </CardContent>
@@ -312,43 +388,53 @@ export function UnitsWorkspace({
             <CardHeader>
               <CardTitle>{selectedUnit ? `Book ${selectedUnit.code}` : `Select a ${unitTerm}`}</CardTitle>
               <CardDescription>
-                {selectedUnit ? `Status: ${selectedUnit.status}` : `Click any tile/plot on the map to hold or confirm.`}
+                {selectedUnit
+                  ? `Currently: ${STATUS_LABEL[selectedUnit.status] ?? selectedUnit.status}`
+                  : `Click or tap any tile on the left to hold or confirm a booking.`}
               </CardDescription>
             </CardHeader>
             <CardContent>
               {selectedUnit ? (
                 <form onSubmit={handleBook} className="space-y-3">
-                  <div className="space-y-1">
-                    <Label>{partyTerm}</Label>
-                    <Select value={partyId} onChange={(e) => setPartyId(e.target.value)} required>
+                  {parties.length === 0 && (
+                    <InlineHint tone="warning">
+                      Add a {partyTerm.toLowerCase()} first in Billing → Customers to place bookings.
+                    </InlineHint>
+                  )}
+                  <div className="space-y-1.5">
+                    <Label htmlFor="book-party">{partyTerm} <span className="text-red-600">*</span></Label>
+                    <Select id="book-party" value={partyId} onChange={(e) => setPartyId(e.target.value)} required>
                       <option value="">Select {partyTerm}</option>
                       {parties.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
                     </Select>
                   </div>
-                  <div className="space-y-1">
-                    <Label>Shift / Slot</Label>
-                    <Input value={shiftName} onChange={(e) => setShiftName(e.target.value)} />
+                  <div className="space-y-1.5">
+                    <Label htmlFor="book-shift">Shift / Time Slot</Label>
+                    <Input id="book-shift" value={shiftName} onChange={(e) => setShiftName(e.target.value)} />
                   </div>
-                  <div className="space-y-1">
-                    <Label>Amount (₹)</Label>
-                    <Input type="number" step="0.01" value={amount} onChange={(e) => setAmount(e.target.value)} />
+                  <div className="space-y-1.5">
+                    <Label htmlFor="book-amount">Amount (₹)</Label>
+                    <Input id="book-amount" type="number" step="0.01" min="0" value={amount} onChange={(e) => setAmount(e.target.value)} />
                   </div>
-                  <label className="flex items-center gap-2 text-xs text-slate-700">
-                    <input type="checkbox" checked={confirmNow} onChange={(e) => setConfirmNow(e.target.checked)} className="accent-teal-700" />
-                    Confirm immediately (otherwise create 48-hr hold)
+                  <label className="flex items-start gap-2 text-sm text-slate-800 cursor-pointer">
+                    <input type="checkbox" checked={confirmNow} onChange={(e) => setConfirmNow(e.target.checked)} className="mt-1 h-4 w-4 accent-teal-700" />
+                    <span>Confirm immediately (leave unchecked to place a temporary 48-hour hold)</span>
                   </label>
-                  <Button type="submit" className="w-full" disabled={busy || selectedUnit.status !== "AVAILABLE"}>
-                    <CheckCircle2 className="h-4 w-4" />
-                    {confirmNow ? "Confirm Booking" : "Place Hold"}
+                  <Button
+                    type="submit"
+                    size="lg"
+                    className="w-full"
+                    disabled={busy || !partyId || (selectedUnit.status !== "AVAILABLE" && selectedUnit.status !== "HELD")}
+                  >
+                    <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
+                    {busy ? "Saving..." : confirmNow ? "Confirm Booking" : "Place 48-hr Hold"}
                   </Button>
                 </form>
               ) : (
-                <div className="flex flex-wrap gap-2 text-[11px]">
-                  <Badge variant="success">AVAILABLE</Badge>
-                  <Badge variant="warning">HELD</Badge>
-                  <Badge variant="info">OCCUPIED</Badge>
-                  <Badge variant="secondary">SOLD</Badge>
-                </div>
+                <InlineHint>
+                  <strong>Tip:</strong> Green tiles are open right now. Amber tiles are on temporary
+                  hold and can be released from the Bookings tab.
+                </InlineHint>
               )}
             </CardContent>
           </Card>
@@ -358,26 +444,36 @@ export function UnitsWorkspace({
       {tab === "bookings" && (
         <Card>
           <CardContent className="p-0">
-            <Table>
-              <TableHeader><TableRow><TableHead>Ref</TableHead><TableHead>{unitTerm}</TableHead><TableHead>{partyTerm}</TableHead><TableHead>Amount</TableHead><TableHead>Hold Expiry</TableHead><TableHead>Status</TableHead><TableHead className="text-right">Action</TableHead></TableRow></TableHeader>
-              <TableBody>
-                {bookings.map((b) => (
-                  <TableRow key={b.id}>
-                    <TableCell className="font-mono text-xs">{b.bookingNumber}</TableCell>
-                    <TableCell className="font-mono font-semibold">{b.unitCode}</TableCell>
-                    <TableCell>{b.partyName}</TableCell>
-                    <TableCell>{formatINR(b.amount)}</TableCell>
-                    <TableCell className="text-xs text-slate-500">{b.holdExpiresAt ? formatDateTime(b.holdExpiresAt) : "—"}</TableCell>
-                    <TableCell><Badge variant={b.status === "CONFIRMED" ? "success" : b.status === "HELD" ? "warning" : "secondary"}>{b.status}</Badge></TableCell>
-                    <TableCell className="text-right">
-                      {b.status === "HELD" && (
-                        <Button size="sm" variant="outline" onClick={() => handleRelease(b.id)} disabled={busy}>Release</Button>
-                      )}
-                    </TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
+            {bookings.length === 0 ? (
+              <EmptyState
+                icon={CheckCircle2}
+                title="No bookings yet"
+                description="Select an open seat, room, or plot from the Visual Map to create your first booking."
+                actionLabel="Open Visual Map"
+                onAction={() => setTab("grid")}
+              />
+            ) : (
+              <Table>
+                <TableHeader><TableRow><TableHead>Ref</TableHead><TableHead>{unitTerm}</TableHead><TableHead>{partyTerm}</TableHead><TableHead>Amount</TableHead><TableHead>Hold Expires</TableHead><TableHead>Status</TableHead><TableHead className="text-right">Action</TableHead></TableRow></TableHeader>
+                <TableBody>
+                  {bookings.map((b) => (
+                    <TableRow key={b.id}>
+                      <TableCell className="font-mono text-xs">{b.bookingNumber}</TableCell>
+                      <TableCell className="font-mono font-semibold">{b.unitCode}</TableCell>
+                      <TableCell className="font-medium">{b.partyName}</TableCell>
+                      <TableCell>{formatINR(b.amount)}</TableCell>
+                      <TableCell className="text-xs text-slate-600">{b.holdExpiresAt ? formatDateTime(b.holdExpiresAt) : "—"}</TableCell>
+                      <TableCell><Badge variant={b.status === "CONFIRMED" ? "success" : b.status === "HELD" ? "warning" : "secondary"}>{b.status === "HELD" ? "On Hold" : b.status}</Badge></TableCell>
+                      <TableCell className="text-right">
+                        {b.status === "HELD" && (
+                          <Button size="sm" variant="outline" onClick={() => setReleaseTarget({ id: b.id, code: b.unitCode })} disabled={busy}>Release Hold</Button>
+                        )}
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            )}
           </CardContent>
         </Card>
       )}
@@ -385,33 +481,54 @@ export function UnitsWorkspace({
       {tab === "meters" && (
         <div className="grid gap-6 lg:grid-cols-3">
           <Card>
-            <CardHeader><CardTitle>Sub-Meter Reading</CardTitle><CardDescription>Splits electricity charge equally in exact paise across active occupants.</CardDescription></CardHeader>
+            <CardHeader>
+              <CardTitle>Split Electricity Bill</CardTitle>
+              <CardDescription>Divides the total electricity bill equally among active occupants.</CardDescription>
+            </CardHeader>
             <CardContent>
               <form onSubmit={handleMeter} className="space-y-3">
-                <div className="space-y-1"><Label>Meter Code</Label><Input value={meterCode} onChange={(e) => setMeterCode(e.target.value)} /></div>
-                <div className="space-y-1"><Label>Previous Reading (kWh)</Label><Input type="number" step="0.01" value={prevRead} onChange={(e) => setPrevRead(e.target.value)} /></div>
-                <div className="space-y-1"><Label>Current Reading (kWh)</Label><Input type="number" step="0.01" value={currRead} onChange={(e) => setCurrRead(e.target.value)} /></div>
-                <div className="space-y-1"><Label>Rate / Unit (₹)</Label><Input type="number" step="0.01" value={ratePerUnit} onChange={(e) => setRatePerUnit(e.target.value)} /></div>
-                <Button type="submit" className="w-full" disabled={busy}>Compute & Save Split</Button>
+                <div className="space-y-1.5">
+                  <Label htmlFor="mtr-group">Floor / Room Group</Label>
+                  <Select id="mtr-group" value={activeGroup?.id ?? ""} onChange={(e) => setSelectedGroupId(e.target.value)} required>
+                    {groups.map((g) => <option key={g.id} value={g.id}>{g.name}</option>)}
+                  </Select>
+                </div>
+                <div className="space-y-1.5"><Label htmlFor="mtr-code">Meter Name / Code</Label><Input id="mtr-code" value={meterCode} onChange={(e) => setMeterCode(e.target.value)} /></div>
+                <div className="space-y-1.5"><Label htmlFor="mtr-prev">Previous Reading (kWh)</Label><Input id="mtr-prev" type="number" step="0.01" value={prevRead} onChange={(e) => setPrevRead(e.target.value)} /></div>
+                <div className="space-y-1.5"><Label htmlFor="mtr-curr">Current Reading (kWh)</Label><Input id="mtr-curr" type="number" step="0.01" value={currRead} onChange={(e) => setCurrRead(e.target.value)} /></div>
+                <div className="space-y-1.5"><Label htmlFor="mtr-rate">Rate per Unit (₹)</Label><Input id="mtr-rate" type="number" step="0.01" value={ratePerUnit} onChange={(e) => setRatePerUnit(e.target.value)} /></div>
+                <div className="rounded-lg bg-slate-100 px-3 py-2 text-sm flex justify-between">
+                  <span className="text-slate-600">{meterConsumed.toFixed(2)} kWh used</span>
+                  <span className="font-bold text-slate-900">{formatINR(meterTotal)}</span>
+                </div>
+                <Button type="submit" className="w-full" disabled={busy || !activeGroup}>Calculate & Save Split</Button>
               </form>
             </CardContent>
           </Card>
           <Card className="lg:col-span-2">
             <CardContent className="p-0">
-              <Table>
-                <TableHeader><TableRow><TableHead>Meter</TableHead><TableHead>Consumed</TableHead><TableHead>Total Charge</TableHead><TableHead>Split</TableHead><TableHead>Per Occupant</TableHead></TableRow></TableHeader>
-                <TableBody>
-                  {meterReadings.map((m) => (
-                    <TableRow key={m.id}>
-                      <TableCell className="font-mono text-xs">{m.meterCode}</TableCell>
-                      <TableCell className="font-mono">{m.consumedUnits} kWh</TableCell>
-                      <TableCell className="font-semibold">{formatINR(m.totalCharge)}</TableCell>
-                      <TableCell>{m.splitCount}</TableCell>
-                      <TableCell className="font-semibold text-teal-700">{formatINR(m.perOccupantShare)}</TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
+              {meterReadings.length === 0 ? (
+                <EmptyState
+                  icon={Zap}
+                  title="No meter readings yet"
+                  description="Enter the previous and current meter reading on the left to split charges automatically."
+                />
+              ) : (
+                <Table>
+                  <TableHeader><TableRow><TableHead>Meter</TableHead><TableHead>Used</TableHead><TableHead>Total Bill</TableHead><TableHead>People</TableHead><TableHead>Each Share</TableHead></TableRow></TableHeader>
+                  <TableBody>
+                    {meterReadings.map((m) => (
+                      <TableRow key={m.id}>
+                        <TableCell className="font-mono text-xs">{m.meterCode}</TableCell>
+                        <TableCell className="font-mono">{m.consumedUnits} kWh</TableCell>
+                        <TableCell className="font-semibold">{formatINR(m.totalCharge)}</TableCell>
+                        <TableCell>{m.splitCount}</TableCell>
+                        <TableCell className="font-semibold text-teal-700">{formatINR(m.perOccupantShare)}</TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              )}
             </CardContent>
           </Card>
         </div>
@@ -419,27 +536,41 @@ export function UnitsWorkspace({
 
       {tab === "create" && (
         <Card className="max-w-xl">
-          <CardHeader><CardTitle>Create Visual Layout</CardTitle></CardHeader>
+          <CardHeader>
+            <CardTitle>Create a New Layout</CardTitle>
+            <CardDescription>Auto-generate numbered seats, hostel beds, or land plots in one step.</CardDescription>
+          </CardHeader>
           <CardContent>
-            <form onSubmit={handleCreateGroup} className="space-y-3">
-              <div className="space-y-1"><Label>Layout Name</Label><Input required value={gName} onChange={(e) => setGName(e.target.value)} placeholder="Hall A — 60 Study Seats" /></div>
-              <div className="space-y-1">
-                <Label>Type</Label>
-                <Select value={gType} onChange={(e) => setGType(e.target.value as typeof gType)}>
-                  <option value="STUDY_ROOM">Study Room / Abhyasika Grid</option>
-                  <option value="PG_FLOOR">PG Floor / Beds</option>
-                  <option value="PLOT_LAYOUT">SVG Plot Layout Map</option>
+            <form onSubmit={handleCreateGroup} className="space-y-4">
+              <div className="space-y-1.5"><Label htmlFor="grp-name">Layout Name <span className="text-red-600">*</span></Label><Input id="grp-name" required value={gName} onChange={(e) => setGName(e.target.value)} placeholder="e.g., Hall A — Study Seats" /></div>
+              <div className="space-y-1.5">
+                <Label htmlFor="grp-type">Layout Type</Label>
+                <Select id="grp-type" value={gType} onChange={(e) => setGType(e.target.value as typeof gType)}>
+                  <option value="STUDY_ROOM">Study Room / Library Seat Grid</option>
+                  <option value="PG_FLOOR">PG / Hostel Beds</option>
+                  <option value="PLOT_LAYOUT">Interactive Plot Map</option>
                 </Select>
               </div>
               <div className="grid grid-cols-2 gap-3">
-                <div className="space-y-1"><Label>Unit Count</Label><Input type="number" min="1" max="120" value={gCount} onChange={(e) => setGCount(e.target.value)} /></div>
-                <div className="space-y-1"><Label>Prefix</Label><Input value={gPrefix} onChange={(e) => setGPrefix(e.target.value)} /></div>
+                <div className="space-y-1.5"><Label htmlFor="grp-count">How many units?</Label><Input id="grp-count" type="number" min="1" max="120" value={gCount} onChange={(e) => setGCount(e.target.value)} /></div>
+                <div className="space-y-1.5"><Label htmlFor="grp-prefix">Label Prefix</Label><Input id="grp-prefix" value={gPrefix} onChange={(e) => setGPrefix(e.target.value)} placeholder="S or P" /></div>
               </div>
-              <Button type="submit" disabled={busy}>Generate Layout</Button>
+              <Button type="submit" size="lg" disabled={busy}>{busy ? "Creating..." : "Create Layout"}</Button>
             </form>
           </CardContent>
         </Card>
       )}
+
+      <ConfirmDialog
+        open={Boolean(releaseTarget)}
+        title={`Release hold on ${releaseTarget?.code ?? "this unit"}?`}
+        description="This unit will become Open immediately so anyone else can book it."
+        confirmLabel="Yes, Release Hold"
+        destructive
+        busy={busy}
+        onCancel={() => setReleaseTarget(null)}
+        onConfirm={handleConfirmRelease}
+      />
     </div>
   );
 }

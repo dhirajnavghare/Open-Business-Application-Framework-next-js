@@ -8,8 +8,8 @@ import {
   Lock,
   MessageCircleMore,
   ReceiptIndianRupee,
-  Server,
   ShieldCheck,
+  Sparkles,
   Truck,
 } from "lucide-react";
 import { INDUSTRY_PRESETS } from "@/core/config/presets";
@@ -19,169 +19,214 @@ export default function HomePage() {
     {
       icon: ReceiptIndianRupee,
       title: "Billing & Mandi Patti",
-      desc: "GST/Non-GST invoicing, row-locked sequential numbering, bilingual A5 Patti, 80mm thermal & ML-DSA-65 QR verification.",
+      desc: "Create GST or non-GST bills in seconds, print A4/A5/80mm receipts, track payments, and attach a scannable authenticity QR code.",
     },
     {
       icon: Boxes,
-      title: "Inventory & Godown",
-      desc: "Multi-godown racks, batch/expiry FEFO tracking, hamali logs, SheetJS import & atomic invoice stock deduction.",
+      title: "Stock & Godown Tracking",
+      desc: "Track items across godowns with batch and expiry alerts, upload item lists via CSV, and auto-deduct stock when bills are finalized.",
     },
     {
       icon: LayoutGrid,
-      title: "Units, Seats & Plot Map",
-      desc: "60-seat Abhyasika shift grid, PG beds, interactive SVG plot layout holds, row-locked bookings & sub-meter auto-split.",
+      title: "Seats, Rooms & Plot Map",
+      desc: "Visually see what is open, on hold, or booked—ideal for study halls, PG hostels, and land layouts—with zero double bookings.",
     },
     {
       icon: Truck,
-      title: "Logistics, LR & PTL",
-      desc: "3-copy LR/Bilty PDFs, PTL manifests, To-Pay reconciliation, offline PWA trip expenses & POD auto-billing hooks.",
+      title: "Transport & LR / Bilty",
+      desc: "Book 3-copy LRs, manage loading manifests, reconcile To-Pay cash, log trip expenses even offline, and confirm deliveries easily.",
     },
     {
       icon: MessageCircleMore,
-      title: "WhatsApp Recovery",
-      desc: "Aging buckets (0–7 to 30+ days), EN/MR/HI reminders with UPI QR, wa.me + Meta Cloud API outbox & HTTP cron routes.",
+      title: "WhatsApp Payment Reminders",
+      desc: "See who owes what by overdue age and send polite English, Marathi, or Hindi reminders with one-tap payment links.",
     },
     {
       icon: Globe,
-      title: "White-Labeled Portal",
-      desc: "Adaptive external portal exposing only tabs matching enabled parent modules—stock, holds, POD tracking & PDFs.",
+      title: "Customer Self-Service Portal",
+      desc: "Give your buyers, brands, or brokers a clean portal to view only their bills, stock, bookings, or shipment status.",
+    },
+  ];
+
+  const steps = [
+    {
+      num: "1",
+      title: "Choose your business type",
+      desc: "Start with a simple Billing app, a full C&F Godown portal, Transport desk, Study Hall, or Mandi setup.",
+    },
+    {
+      num: "2",
+      title: "Turn on only what you need",
+      desc: "No confusing clutter from unused features. Turn extra tools on anytime without losing saved records.",
+    },
+    {
+      num: "3",
+      title: "Run daily work smoothly",
+      desc: "Create bills, print receipts, check stock, and share updates comfortably from any phone, tablet, or computer.",
     },
   ];
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100">
-      <header className="border-b border-slate-800/80 bg-slate-950/90 backdrop-blur">
-        <div className="mx-auto flex h-16 max-w-7xl items-center justify-between px-6">
-          <div className="flex items-center gap-2.5">
-            <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-teal-600 text-sm font-bold text-white">
+    <div className="min-h-screen bg-slate-50 text-slate-900">
+      <a href="#main-content" className="skip-link">
+        Skip to main content
+      </a>
+
+      <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur">
+        <div className="mx-auto flex h-16 max-w-6xl items-center justify-between gap-3 px-4 sm:px-6">
+          <Link href="/" className="flex items-center gap-2.5">
+            <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-teal-700 text-sm font-bold text-white shadow-xs">
               OB
             </div>
             <div>
-              <div className="text-sm font-semibold tracking-tight text-white">OBAF</div>
-              <div className="text-[10px] text-slate-400">Apache-2.0 • @obaf/*</div>
+              <div className="text-sm font-bold tracking-tight text-slate-900">OBAF</div>
+              <div className="text-[11px] text-slate-600">Business Workspace Platform</div>
             </div>
-          </div>
-          <div className="flex items-center gap-3">
+          </Link>
+          <div className="flex items-center gap-2 sm:gap-3">
             <Link
               href="/platform-admin"
-              className="hidden text-xs font-medium text-slate-300 hover:text-white sm:inline-block"
+              className="hidden rounded-lg px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-100 sm:inline-block"
             >
-              Platform Admin
+              Admin
             </Link>
             <Link
               href="/login"
-              className="inline-flex items-center gap-1.5 rounded-lg bg-teal-600 px-4 py-2 text-xs font-semibold text-white transition hover:bg-teal-500"
+              className="inline-flex min-h-10 items-center gap-1.5 rounded-lg bg-teal-700 px-4 py-2 text-sm font-semibold text-white transition hover:bg-teal-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-700 focus-visible:ring-offset-2"
             >
-              Sign In <ArrowRight className="h-3.5 w-3.5" />
+              Sign In <ArrowRight className="h-4 w-4" aria-hidden="true" />
             </Link>
           </div>
         </div>
       </header>
 
-      <main className="mx-auto max-w-7xl px-6 py-16 lg:py-24">
-        <div className="max-w-3xl">
-          <div className="inline-flex items-center gap-2 rounded-full border border-teal-500/30 bg-teal-500/10 px-3 py-1 text-xs font-medium text-teal-300">
-            <ShieldCheck className="h-3.5 w-3.5" />
-            NIST FIPS 203 / 204 / 205 • MariaDB 10.11 & MySQL 8.4 • Next.js 16.5
+      <main id="main-content" className="mx-auto max-w-6xl px-4 py-12 sm:px-6 lg:py-16">
+        <section className="max-w-3xl">
+          <div className="inline-flex items-center gap-2 rounded-full border border-teal-200 bg-teal-50 px-3.5 py-1 text-xs font-semibold text-teal-900">
+            <ShieldCheck className="h-4 w-4 text-teal-700" aria-hidden="true" />
+            Simple to use • Mobile-ready • Strongly protected
           </div>
-          <h1 className="mt-6 text-4xl font-bold tracking-tight text-white sm:text-5xl lg:text-6xl">
-            Open Business Application Framework
+          <h1 className="mt-5 text-3xl font-bold tracking-tight text-slate-950 sm:text-5xl leading-tight">
+            One calm workspace for your entire business
           </h1>
-          <p className="mt-5 text-lg leading-relaxed text-slate-300">
-            One quantum-safe, capability-driven modular codebase for infinite vertical SaaS
-            apps—zero forks, zero Redis, zero Chromium runtime. Deploy identically on Hostinger
-            Shared Web Hosting, KVM VPS Docker, or locked single-tenant installs.
+          <p className="mt-4 text-base leading-relaxed text-slate-700 sm:text-lg">
+            Manage billing, stock, seat or plot bookings, transport LRs, payment reminders, and
+            customer portals in one place—showing only the tools your business actually uses.
           </p>
-          <div className="mt-8 flex flex-wrap gap-3">
+          <div className="mt-7 flex flex-wrap gap-3">
             <Link
               href="/login"
-              className="inline-flex items-center gap-2 rounded-lg bg-teal-600 px-5 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-teal-500"
+              className="inline-flex min-h-12 items-center gap-2 rounded-lg bg-teal-700 px-6 py-3 text-base font-semibold text-white shadow-sm hover:bg-teal-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-700 focus-visible:ring-offset-2"
             >
-              Launch Workspace <ArrowRight className="h-4 w-4" />
+              Sign In to Your Workspace <ArrowRight className="h-4 w-4" aria-hidden="true" />
             </Link>
             <Link
-              href="/platform-admin/security"
-              className="inline-flex items-center gap-2 rounded-lg border border-slate-700 bg-slate-900 px-5 py-2.5 text-sm font-medium text-slate-200 hover:border-slate-600"
+              href="/platform-admin/tenants/new"
+              className="inline-flex min-h-12 items-center gap-2 rounded-lg border border-slate-300 bg-white px-5 py-3 text-base font-medium text-slate-800 hover:bg-slate-100"
             >
-              <Lock className="h-4 w-4 text-teal-400" /> Inspect PQC Engine
+              <Sparkles className="h-4 w-4 text-teal-700" aria-hidden="true" /> Set Up a Business
             </Link>
           </div>
-        </div>
-
-        <section className="mt-20 grid gap-4 md:grid-cols-3">
-          {[
-            {
-              title: "Hostinger Web Hosting",
-              sub: "hPanel Managed Node.js 24 + MariaDB",
-              detail: "Git-push deploy (next start), DB_POOL_MAX=5, HTTP Cron, pure-JS PDFs, Cloudflare X25519MLKEM768 edge TLS.",
-            },
-            {
-              title: "VPS / Cloud Docker SaaS",
-              sub: "DEPLOYMENT_MODE=multi_tenant",
-              detail: "Standalone Docker build, MySQL 8.4 LTS, Caddy Go 1.26+ hybrid PQC TLS 1.3 reverse proxy & automated backups.",
-            },
-            {
-              title: "Dedicated Single-Tenant",
-              sub: "DEPLOYMENT_MODE=single_tenant",
-              detail: "Pin LOCKED_TENANT_ID=<id> to serve one enterprise client directly with zero forks or tenant picker clutter.",
-            },
-          ].map((item) => (
-            <div
-              key={item.title}
-              className="rounded-xl border border-slate-800 bg-slate-900/70 p-5"
-            >
-              <div className="flex items-center gap-2 text-teal-400">
-                <Server className="h-4 w-4" />
-                <span className="text-xs font-semibold uppercase tracking-wide">{item.sub}</span>
-              </div>
-              <h3 className="mt-2 text-base font-semibold text-white">{item.title}</h3>
-              <p className="mt-2 text-sm text-slate-400">{item.detail}</p>
-            </div>
-          ))}
+          <p className="mt-3 text-sm text-slate-600">
+            Have an account from your business owner or admin? Click <strong>Sign In</strong> above.
+          </p>
         </section>
 
-        <section className="mt-20">
-          <div className="flex items-end justify-between">
-            <div>
-              <h2 className="text-2xl font-bold text-white">6 Toggleable Feature Modules</h2>
-              <p className="mt-1 text-sm text-slate-400">
-                Enforced across 4 isolation gates: Workspace Shell, Proxy CSP, Layout Guard & Server Action DAL.
-              </p>
-            </div>
-            <span className="hidden rounded-full bg-slate-900 px-3 py-1 text-xs text-slate-300 sm:inline-flex">
-              {INDUSTRY_PRESETS.length} 1-Click Industry Presets
-            </span>
-          </div>
-          <div className="mt-6 grid gap-4 md:grid-cols-2 lg:grid-cols-3">
-            {modules.map((m) => (
+        <section className="mt-14" aria-labelledby="how-it-works">
+          <h2 id="how-it-works" className="text-xl font-bold text-slate-900">
+            How it works in 3 simple steps
+          </h2>
+          <div className="mt-5 grid gap-4 md:grid-cols-3">
+            {steps.map((step) => (
               <div
-                key={m.title}
-                className="rounded-xl border border-slate-800 bg-slate-900/50 p-5 transition hover:border-teal-500/40"
+                key={step.num}
+                className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs"
               >
-                <m.icon className="h-5 w-5 text-teal-400" />
-                <h3 className="mt-3 text-base font-semibold text-white">{m.title}</h3>
-                <p className="mt-1.5 text-sm text-slate-400">{m.desc}</p>
+                <div className="flex h-8 w-8 items-center justify-center rounded-full bg-teal-700 text-sm font-bold text-white">
+                  {step.num}
+                </div>
+                <h3 className="mt-3 text-base font-semibold text-slate-900">{step.title}</h3>
+                <p className="mt-1.5 text-sm leading-relaxed text-slate-600">{step.desc}</p>
               </div>
             ))}
           </div>
         </section>
 
-        <section className="mt-20 rounded-2xl border border-teal-500/20 bg-teal-950/20 p-6 lg:p-8">
-          <h2 className="text-xl font-bold text-white">Dual-Provider Post-Quantum Cryptography</h2>
-          <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <section className="mt-14" aria-labelledby="modules-heading">
+          <div className="flex flex-wrap items-end justify-between gap-2">
+            <div>
+              <h2 id="modules-heading" className="text-xl font-bold text-slate-900">
+                Everything you can turn on
+              </h2>
+              <p className="mt-1 text-sm text-slate-600">
+                Use one module or combine several—every team sees only what they need.
+              </p>
+            </div>
+            <span className="rounded-full border border-slate-200 bg-white px-3 py-1 text-xs font-medium text-slate-700">
+              {INDUSTRY_PRESETS.length} ready-made business templates
+            </span>
+          </div>
+          <div className="mt-5 grid gap-4 md:grid-cols-2 lg:grid-cols-3">
+            {modules.map((m) => (
+              <div
+                key={m.title}
+                className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs transition hover:border-teal-300"
+              >
+                <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-teal-50 text-teal-700">
+                  <m.icon className="h-5 w-5" aria-hidden="true" />
+                </div>
+                <h3 className="mt-3 text-base font-semibold text-slate-900">{m.title}</h3>
+                <p className="mt-1.5 text-sm leading-relaxed text-slate-600">{m.desc}</p>
+              </div>
+            ))}
+          </div>
+        </section>
+
+        <section className="mt-14 rounded-2xl border border-teal-200 bg-teal-50/70 p-6">
+          <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
+            <div className="flex items-start gap-3">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-white text-teal-700 shadow-xs">
+                <Lock className="h-5 w-5" aria-hidden="true" />
+              </div>
+              <div>
+                <h2 className="text-lg font-bold text-teal-950">
+                  Built-in privacy & bill authenticity
+                </h2>
+                <p className="mt-1 text-sm text-teal-900">
+                  Sensitive tax IDs and contact details stay encrypted per business. Every finalized
+                  bill and LR includes a QR code customers can scan to check it is genuine.
+                </p>
+              </div>
+            </div>
+            <Link
+              href="/platform-admin/security"
+              className="inline-flex min-h-10 shrink-0 items-center gap-1.5 rounded-lg border border-teal-300 bg-white px-4 py-2 text-sm font-medium text-teal-900 hover:bg-teal-100/50"
+            >
+              Security Details <ArrowRight className="h-4 w-4" aria-hidden="true" />
+            </Link>
+          </div>
+        </section>
+
+        <details className="mt-10 rounded-xl border border-slate-200 bg-white p-5">
+          <summary className="cursor-pointer text-sm font-semibold text-slate-800">
+            For IT teams & developers: technical summary
+          </summary>
+          <div className="mt-4 grid gap-3 text-sm text-slate-700 sm:grid-cols-2">
             {[
-              "Hybrid X25519 + ML-KEM-768 DEK wrapping",
-              "Hybrid Ed25519 + ML-DSA-65 QR & webhook signatures",
-              "SLH-DSA-SHA2-128s hash-based audit anchors",
-              "AES-256-GCM AAD tenant:table:record:col binding",
+              "Next.js 16.5 App Router + Drizzle ORM + MariaDB 10.11 / MySQL 8.4",
+              "Runs on shared hosting (zero Redis, zero Chromium) or Docker VPS",
+              "Dual-provider NIST FIPS 203/204/205 post-quantum cryptography",
+              "Pure-JS PDF engine + native browser print with Devanagari fonts",
+              "Safe RFC-4180 CSV import & tamper-evident SHA3-256 audit chain",
+              "Apache-2.0 open-source license (@obaf/*) with single-tenant lock mode",
             ].map((line) => (
-              <div key={line} className="flex items-start gap-2 text-sm text-teal-100">
-                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-teal-400" />
+              <div key={line} className="flex items-start gap-2">
+                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-teal-700" aria-hidden="true" />
                 <span>{line}</span>
               </div>
             ))}
           </div>
-        </section>
+        </details>
       </main>
     </div>
   );

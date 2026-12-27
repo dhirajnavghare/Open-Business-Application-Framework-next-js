@@ -1,35 +1,21 @@
 import { NextResponse } from "next/server";
 import { pingDatabase } from "@/db";
-import { getCryptoInventory } from "@/core/crypto";
-import { getEnv } from "@/lib/env";
 
+/**
+ * Minimal public health check for load balancers & container HEALTHCHECK.
+ * Never discloses DB patch versions, Node/OpenSSL versions, or raw error details publicly.
+ */
 export async function GET() {
   try {
-    const env = getEnv();
-    const dbInfo = await pingDatabase();
-    const crypto = getCryptoInventory();
-    return NextResponse.json({
-      status: "ok",
-      platform: "OBAF",
-      deploymentMode: env.DEPLOYMENT_MODE,
-      standalone: env.NEXT_OUTPUT_MODE === "standalone",
-      storageDriver: env.STORAGE_DRIVER,
-      db: dbInfo,
-      crypto: {
-        provider: crypto.provider,
-        isNativePqc: crypto.isNativePqc,
-        nodeVersion: crypto.nodeVersion,
-        opensslVersion: crypto.opensslVersion,
-      },
-      timestamp: new Date().toISOString(),
-    });
-  } catch (err) {
+    await pingDatabase();
     return NextResponse.json(
-      {
-        status: "error",
-        message: err instanceof Error ? err.message : "Health check failed",
-      },
-      { status: 503 },
+      { status: "ok", timestamp: new Date().toISOString() },
+      { headers: { "Cache-Control": "no-store" } },
+    );
+  } catch {
+    return NextResponse.json(
+      { status: "error" },
+      { status: 503, headers: { "Cache-Control": "no-store" } },
     );
   }
 }

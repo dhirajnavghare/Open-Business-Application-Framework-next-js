@@ -222,6 +222,14 @@ async function ensureDemoTenant(opts: {
 }
 
 async function main() {
+  if (
+    process.env.NODE_ENV === "production" &&
+    process.env.ALLOW_PROD_SEED !== "true"
+  ) {
+    throw new Error(
+      "Refusing to run demo seed script in NODE_ENV=production without ALLOW_PROD_SEED=true.",
+    );
+  }
   console.log("[db:seed] Running PQC boot self-test...");
   const selfTest = await runCryptoSelfTest();
   console.log(`[db:seed] PQC OK (${selfTest.provider}, ${selfTest.durationMs}ms)`);

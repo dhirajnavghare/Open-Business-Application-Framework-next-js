@@ -1,5 +1,5 @@
 import nodeCrypto from "node:crypto";
-import { and, asc, desc, eq, gt } from "drizzle-orm";
+import { and, asc, desc, eq, gt, isNull, or, sql } from "drizzle-orm";
 import { db, type DbOrTx } from "@/db";
 import {
   coreCatalogItems,
@@ -16,7 +16,11 @@ import { parseInventoryConfig } from "./config";
 
 /**
  * Registers the atomic `invoice.finalized` stock deduction hook.
- * Executes inside the invoice's InnoDB transaction using `SELECT ... FOR UPDATE`.
+ * - Verifies `batch.itemId === line.itemId`
+ * - Uses NULL-last FEFO ordering (`expiry_date IS NULL ASC, expiry_date ASC`)
+ * - Excludes expired batches when `enforceBatchExpiry` is enabled
+ * - Allocates across multiple batches when qty exceeds first batch
+ * - Fails closed when `allowNegativeStock` is false and stock is insufficient
  */
 export function registerInventoryHooks() {
   registerHook("invoice.finalized", "inventory", "inventory:deduct-stock-on-invoice", async (payload, tx) => {
@@ -29,13 +33,13 @@ export function registerInventoryHooks() {
       .limit(1);
 
     const cfg = parseInventoryConfig(modRow?.configJson);
+    const now = new Date();
 
     for (const line of payload.lines) {
       if (!line.itemId) continue;
 
-      let targetBatch;
       if (line.batchId) {
-        const rows = await tx
+        const [targetBatch] = await tx
           .select()
           .from(modInventoryBatches)
           .where(
@@ -46,54 +50,125 @@ export function registerInventoryHooks() {
           )
           .limit(1)
           .for("update");
-        targetBatch = rows[0];
-      } else if (cfg.autoFefoSelection) {
-        // First-Expired-First-Out row-locked selection
-        const rows = await tx
-          .select()
-          .from(modInventoryBatches)
-          .where(
-            and(
-              eq(modInventoryBatches.tenantId, payload.tenantId),
-              eq(modInventoryBatches.itemId, line.itemId),
-              gt(modInventoryBatches.qtyAvailable, "0.0000"),
-            ),
-          )
-          .orderBy(asc(modInventoryBatches.expiryDate), asc(modInventoryBatches.createdAt))
-          .limit(1)
-          .for("update");
-        targetBatch = rows[0];
+
+        if (!targetBatch) {
+          throw new Error(`Batch not found for "${line.description}".`);
+        }
+        if (targetBatch.itemId !== line.itemId) {
+          throw new Error(`Batch ${targetBatch.batchNumber} does not belong to "${line.description}".`);
+        }
+        if (cfg.enforceBatchExpiry && targetBatch.expiryDate && new Date(targetBatch.expiryDate).getTime() < now.getTime()) {
+          throw new Error(`Batch ${targetBatch.batchNumber} for "${line.description}" is expired.`);
+        }
+
+        const remaining = subQty(targetBatch.qtyAvailable, line.qty);
+        if (!cfg.allowNegativeStock && compareQty(remaining, "0.0000") < 0) {
+          throw new Error(
+            `Insufficient batch stock for "${line.description}" (batch ${targetBatch.batchNumber}: available ${targetBatch.qtyAvailable}, requested ${line.qty}).`,
+          );
+        }
+
+        await tx
+          .update(modInventoryBatches)
+          .set({ qtyAvailable: remaining, updatedAt: now })
+          .where(eq(modInventoryBatches.id, targetBatch.id));
+
+        await tx.insert(modInventoryMovements).values({
+          id: nodeCrypto.randomUUID(),
+          tenantId: payload.tenantId,
+          movementType: "INVOICE_DEDUCT",
+          refNumber: payload.invoiceNumber,
+          itemId: line.itemId,
+          batchId: targetBatch.id,
+          godownId: targetBatch.godownId,
+          qtyDelta: `-${line.qty}`,
+          balanceAfter: remaining,
+          refModule: "billing",
+          refId: payload.invoiceId,
+          notes: `Atomic stock deduction on finalizing ${payload.invoiceNumber}`,
+          createdBy: payload.actorUserId,
+        });
+        continue;
       }
 
-      if (!targetBatch) continue;
+      if (!cfg.autoFefoSelection) continue;
 
-      const remaining = subQty(targetBatch.qtyAvailable, line.qty);
-      if (!cfg.allowNegativeStock && compareQty(remaining, "0.0000") < 0) {
-        throw new Error(
-          `Insufficient batch stock for "${line.description}" (batch ${targetBatch.batchNumber}: available ${targetBatch.qtyAvailable}, requested ${line.qty}).`,
+      // Multi-batch FEFO with NULL expiry dates ordered LAST (both MariaDB & MySQL compatible)
+      const conditions = [
+        eq(modInventoryBatches.tenantId, payload.tenantId),
+        eq(modInventoryBatches.itemId, line.itemId),
+        gt(modInventoryBatches.qtyAvailable, "0.0000"),
+      ];
+      if (line.godownId) {
+        conditions.push(eq(modInventoryBatches.godownId, line.godownId));
+      }
+      if (cfg.enforceBatchExpiry) {
+        conditions.push(
+          or(isNull(modInventoryBatches.expiryDate), gt(modInventoryBatches.expiryDate, now))!,
         );
       }
 
-      await tx
-        .update(modInventoryBatches)
-        .set({ qtyAvailable: remaining, updatedAt: new Date() })
-        .where(eq(modInventoryBatches.id, targetBatch.id));
+      const candidateBatches = await tx
+        .select()
+        .from(modInventoryBatches)
+        .where(and(...conditions))
+        .orderBy(
+          sql`${modInventoryBatches.expiryDate} IS NULL ASC`,
+          asc(modInventoryBatches.expiryDate),
+          asc(modInventoryBatches.createdAt),
+        )
+        .for("update");
 
-      await tx.insert(modInventoryMovements).values({
-        id: nodeCrypto.randomUUID(),
-        tenantId: payload.tenantId,
-        movementType: "INVOICE_DEDUCT",
-        refNumber: payload.invoiceNumber,
-        itemId: line.itemId,
-        batchId: targetBatch.id,
-        godownId: targetBatch.godownId,
-        qtyDelta: `-${line.qty}`,
-        balanceAfter: remaining,
-        refModule: "billing",
-        refId: payload.invoiceId,
-        notes: `Atomic stock deduction on finalizing ${payload.invoiceNumber}`,
-        createdBy: payload.actorUserId,
-      });
+      if (candidateBatches.length === 0) {
+        // Only throw if the item actually tracks batches & has been stocked before or negative disallowed
+        const [item] = await tx
+          .select({ trackBatches: coreCatalogItems.trackBatches })
+          .from(coreCatalogItems)
+          .where(and(eq(coreCatalogItems.id, line.itemId), eq(coreCatalogItems.tenantId, payload.tenantId)))
+          .limit(1);
+        if (item?.trackBatches && !cfg.allowNegativeStock) {
+          throw new Error(`No eligible unexpired stock batch available for "${line.description}".`);
+        }
+        continue;
+      }
+
+      let remainingToDeduct = line.qty;
+      for (const batch of candidateBatches) {
+        if (compareQty(remainingToDeduct, "0.0000") <= 0) break;
+        const deduct =
+          compareQty(batch.qtyAvailable, remainingToDeduct) >= 0
+            ? remainingToDeduct
+            : batch.qtyAvailable;
+        const newBal = subQty(batch.qtyAvailable, deduct);
+        remainingToDeduct = subQty(remainingToDeduct, deduct);
+
+        await tx
+          .update(modInventoryBatches)
+          .set({ qtyAvailable: newBal, updatedAt: now })
+          .where(eq(modInventoryBatches.id, batch.id));
+
+        await tx.insert(modInventoryMovements).values({
+          id: nodeCrypto.randomUUID(),
+          tenantId: payload.tenantId,
+          movementType: "INVOICE_DEDUCT",
+          refNumber: payload.invoiceNumber,
+          itemId: line.itemId,
+          batchId: batch.id,
+          godownId: batch.godownId,
+          qtyDelta: `-${deduct}`,
+          balanceAfter: newBal,
+          refModule: "billing",
+          refId: payload.invoiceId,
+          notes: `FEFO deduction on finalizing ${payload.invoiceNumber}`,
+          createdBy: payload.actorUserId,
+        });
+      }
+
+      if (compareQty(remainingToDeduct, "0.0000") > 0 && !cfg.allowNegativeStock) {
+        throw new Error(
+          `Insufficient stock for "${line.description}" (short by ${remainingToDeduct}).`,
+        );
+      }
     }
   });
 }
@@ -121,10 +196,16 @@ export async function getInventoryWorkspaceData(tenantId: string, conn: DbOrTx =
       mrp: modInventoryBatches.mrp,
     })
     .from(modInventoryBatches)
-    .innerJoin(coreCatalogItems, eq(modInventoryBatches.itemId, coreCatalogItems.id))
-    .innerJoin(modInventoryGodowns, eq(modInventoryBatches.godownId, modInventoryGodowns.id))
+    .innerJoin(
+      coreCatalogItems,
+      and(eq(modInventoryBatches.itemId, coreCatalogItems.id), eq(coreCatalogItems.tenantId, tenantId)),
+    )
+    .innerJoin(
+      modInventoryGodowns,
+      and(eq(modInventoryBatches.godownId, modInventoryGodowns.id), eq(modInventoryGodowns.tenantId, tenantId)),
+    )
     .where(eq(modInventoryBatches.tenantId, tenantId))
-    .orderBy(asc(modInventoryBatches.expiryDate));
+    .orderBy(sql`${modInventoryBatches.expiryDate} IS NULL ASC`, asc(modInventoryBatches.expiryDate));
 
   const movements = await conn
     .select({
@@ -138,7 +219,10 @@ export async function getInventoryWorkspaceData(tenantId: string, conn: DbOrTx =
       createdAt: modInventoryMovements.createdAt,
     })
     .from(modInventoryMovements)
-    .innerJoin(coreCatalogItems, eq(modInventoryMovements.itemId, coreCatalogItems.id))
+    .innerJoin(
+      coreCatalogItems,
+      and(eq(modInventoryMovements.itemId, coreCatalogItems.id), eq(coreCatalogItems.tenantId, tenantId)),
+    )
     .where(eq(modInventoryMovements.tenantId, tenantId))
     .orderBy(desc(modInventoryMovements.createdAt))
     .limit(50);

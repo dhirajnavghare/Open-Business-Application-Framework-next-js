@@ -39,6 +39,40 @@ body {
   background-color: var(--background);
   color: var(--foreground);
   font-feature-settings: "tnum" on, "lnum" on;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Skip-to-content link for keyboard & screen-reader users */
+.skip-link {
+  position: fixed;
+  top: -100px;
+  left: 1rem;
+  z-index: 100;
+  border-radius: 0.5rem;
+  background-color: #0f172a;
+  color: #ffffff;
+  padding: 0.625rem 1rem;
+  font-size: 0.875rem;
+  font-weight: 600;
+  box-shadow: 0 10px 25px rgba(15, 23, 42, 0.25);
+  transition: top 120ms ease;
+}
+.skip-link:focus {
+  top: 0.75rem;
+  outline: 2px solid var(--obaf-primary);
+  outline-offset: 2px;
+}
+
+/* Respect user motion preferences across the entire app */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }
 
 /* Native @media print rules for A4, A5 bilingual Patti, 3-copy LR, and 80mm thermal receipts */

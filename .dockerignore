@@ -1,0 +1,25 @@
+# Secrets & local state
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+storage/uploads/*
+!storage/uploads/.gitkeep
+
+# Git & build caches
+.git
+.github
+.next
+out
+build
+node_modules
+coverage
+playwright-report
+test-results
+public/sw.js.map
+*.tsbuildinfo
+.DS_Store
+README.md
+*.md
+tests
