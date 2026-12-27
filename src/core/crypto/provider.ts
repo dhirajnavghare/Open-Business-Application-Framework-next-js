@@ -231,12 +231,17 @@ type NodeCryptoWithPqc = typeof nodeCrypto & {
 
 const nc = nodeCrypto as NodeCryptoWithPqc;
 
+type GeneratedKeyPair = {
+  publicKey: nodeCrypto.KeyObject;
+  privateKey: nodeCrypto.KeyObject;
+};
+
 export function detectNativePqcSupport(): boolean {
   try {
     if (typeof nc.encapsulate !== "function" || typeof nc.decapsulate !== "function") {
       return false;
     }
-    const gen = nodeCrypto.generateKeyPairSync as unknown as (type: string) => nodeCrypto.KeyPairKeyObjectResult;
+    const gen = nodeCrypto.generateKeyPairSync as unknown as (type: string) => GeneratedKeyPair;
     const kem = gen("ml-kem-768");
     const dsa = gen("ml-dsa-65");
     const slh = gen("slh-dsa-sha2-128s");
@@ -251,7 +256,7 @@ export function detectNativePqcSupport(): boolean {
 }
 
 function createNativeProvider(): PqcCryptoProvider {
-  const gen = nodeCrypto.generateKeyPairSync as unknown as (type: string) => nodeCrypto.KeyPairKeyObjectResult;
+  const gen = nodeCrypto.generateKeyPairSync as unknown as (type: string) => GeneratedKeyPair;
 
   const deriveArgon2Native = (password: string, nonce: Uint8Array, m: number, t: number, p: number, tagLength: number) =>
     new Promise<Uint8Array>((resolve, reject) => {
