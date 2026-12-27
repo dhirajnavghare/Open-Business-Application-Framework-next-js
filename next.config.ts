@@ -21,6 +21,12 @@ const nextConfig: NextConfig = {
     serverActions: {
       bodySizeLimit: "8mb",
     },
+    // Hostinger's build sandbox blocks loopback TCP sockets required by Turbopack's
+    // default childProcesses runtime, and Node 24.13.1+ falls back unless forced.
+    turbopackPluginRuntimeStrategy:
+      process.env.TURBOPACK_RUNTIME_STRATEGY === "childProcesses"
+        ? "childProcesses"
+        : "forceWorkerThreads",
   },
 };
 
