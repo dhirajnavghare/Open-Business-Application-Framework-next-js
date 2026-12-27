@@ -102,7 +102,7 @@ jobs:
         with:
           format: cyclonedx-json
           output-file: obaf-sbom.cdx.json
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: obaf-sbom
           path: obaf-sbom.cdx.json
