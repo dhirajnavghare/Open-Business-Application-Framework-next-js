@@ -1,0 +1,44 @@
+import { desc, eq } from "drizzle-orm";
+import { db } from "@/db";
+import { modJewelKarigarTxns, modJewelSchemes } from "@/db/schema";
+import { requireModule } from "@/core/security/guard";
+import { formatDateShort } from "@/lib/utils";
+import { JewelleryWorkspace } from "@/modules/verticals/components/jewellery-workspace";
+
+export default async function JewelleryPage() {
+  const { ctx, blueprint } = await requireModule("jewellery_ledger");
+  const cfg = (blueprint.moduleConfigs.jewellery_ledger ?? {}) as Record<string, unknown>;
+  const [txns, schemes] = await Promise.all([
+    db.select().from(modJewelKarigarTxns).where(eq(modJewelKarigarTxns.tenantId, ctx.tenantId)).orderBy(desc(modJewelKarigarTxns.createdAt)),
+    db.select().from(modJewelSchemes).where(eq(modJewelSchemes.tenantId, ctx.tenantId)).orderBy(desc(modJewelSchemes.createdAt)),
+  ]);
+
+  return (
+    <JewelleryWorkspace
+      defaultGoldPurityPct={Number(cfg.defaultGoldPurityPct ?? 91.6)}
+      txns={txns.map((t) => ({
+        id: t.id,
+        karigarName: t.karigarName,
+        metal: t.metal,
+        txnType: t.txnType,
+        grossWeightG: t.grossWeightG,
+        purityPct: t.purityPct,
+        fineWeightG: t.fineWeightG,
+        makingCharge: t.makingCharge,
+        notes: t.notes,
+        createdAt: formatDateShort(t.createdAt),
+      }))}
+      schemes={schemes.map((s) => ({
+        id: s.id,
+        passbookNo: s.passbookNo,
+        customerName: s.customerName,
+        customerPhone: s.customerPhone,
+        monthlyAmount: s.monthlyAmount,
+        tenureMonths: s.tenureMonths,
+        paidMonths: s.paidMonths,
+        totalCollected: s.totalCollected,
+        status: s.status,
+      }))}
+    />
+  );
+}

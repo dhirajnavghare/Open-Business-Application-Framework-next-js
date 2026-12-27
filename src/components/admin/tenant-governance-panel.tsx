@@ -4,6 +4,7 @@ import React, { useState } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import {
+  CheckCircle2,
   Download,
   Gauge,
   Globe,
@@ -23,6 +24,7 @@ import {
   testTenantWebhookAction,
   toggleTenantWebhookAction,
   updateTenantQuotasAction,
+  verifyTenantDomainAction,
 } from "@/core/admin/governance-actions";
 import { Button } from "@/components/ui/button";
 import { Badge, Card, CardContent, CardDescription, CardHeader, CardTitle, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/card";
@@ -325,10 +327,31 @@ export function TenantGovernancePanel({
             ) : (
               <ul className="divide-y divide-slate-100 rounded-lg border border-slate-200">
                 {domains.map((d) => (
-                  <li key={d.id} className="flex items-center justify-between gap-2 px-3 py-2 text-sm">
-                    <span className="font-mono text-xs">{d.domain}</span>
-                    <div className="flex items-center gap-2">
+                  <li key={d.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-sm">
+                    <span className="min-w-0 truncate font-mono text-xs">{d.domain}</span>
+                    <div className="flex shrink-0 items-center gap-2">
                       <Badge variant={d.verifiedAt ? "success" : "warning"}>{d.verifiedAt ? "Verified" : "Pending DNS"}</Badge>
+                      {!d.verifiedAt && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={busy === `verify-${d.id}`}
+                          onClick={async () => {
+                            setBusy(`verify-${d.id}`);
+                            try {
+                              await verifyTenantDomainAction({ tenantId, id: d.id });
+                              toast.success(`${d.domain} marked verified.`);
+                              router.refresh();
+                            } catch (err) {
+                              toast.error(err instanceof Error ? err.message : "Could not verify domain.");
+                            } finally {
+                              setBusy(null);
+                            }
+                          }}
+                        >
+                          <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" /> Verify
+                        </Button>
+                      )}
                       <Button
                         size="icon"
                         variant="ghost"
@@ -455,21 +478,24 @@ export function TenantGovernancePanel({
               <Input id="wh-secret" type="password" required minLength={12} placeholder="Stored encrypted" value={whSecret} onChange={(e) => setWhSecret(e.target.value)} />
             </div>
             <div className="flex flex-wrap items-center gap-3 sm:col-span-2 lg:col-span-3">
-              {WEBHOOK_EVENTS.map((ev) => (
-                <label key={ev} className="flex items-center gap-1.5 text-xs font-mono text-slate-700 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={whEvents.includes(ev)}
-                    onChange={() =>
-                      setWhEvents((prev) =>
-                        prev.includes(ev) ? prev.filter((x) => x !== ev) : [...prev, ev],
-                      )
-                    }
-                    className="h-4 w-4 accent-teal-700"
-                  />
-                  {ev}
-                </label>
-              ))}
+              <fieldset className="flex flex-wrap items-center gap-3">
+                <legend className="mb-1 w-full text-xs font-medium text-slate-700">Events to send</legend>
+                {WEBHOOK_EVENTS.map((ev) => (
+                  <label key={ev} className="flex items-center gap-1.5 text-xs font-mono text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={whEvents.includes(ev)}
+                      onChange={() =>
+                        setWhEvents((prev) =>
+                          prev.includes(ev) ? prev.filter((x) => x !== ev) : [...prev, ev],
+                        )
+                      }
+                      className="h-4 w-4 accent-teal-700"
+                    />
+                    {ev}
+                  </label>
+                ))}
+              </fieldset>
               <Button type="submit" size="sm" disabled={busy === "wh"} className="ml-auto">Add Webhook</Button>
             </div>
           </form>
@@ -491,9 +517,18 @@ export function TenantGovernancePanel({
                         <Button
                           size="sm"
                           variant="outline"
+                          disabled={busy === `wh-${w.id}`}
                           onClick={async () => {
-                            await toggleTenantWebhookAction({ tenantId, id: w.id, active: !w.active });
-                            router.refresh();
+                            setBusy(`wh-${w.id}`);
+                            try {
+                              await toggleTenantWebhookAction({ tenantId, id: w.id, active: !w.active });
+                              toast.success(w.active ? `Paused ${w.name}.` : `Resumed ${w.name}.`);
+                              router.refresh();
+                            } catch (err) {
+                              toast.error(err instanceof Error ? err.message : "Could not update webhook.");
+                            } finally {
+                              setBusy(null);
+                            }
                           }}
                         >
                           {w.active ? "Pause" : "Resume"}

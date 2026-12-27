@@ -14,8 +14,6 @@ import {
   tenantModules,
 } from "@/db/schema";
 import { requireActionContext } from "@/core/security/guard";
-import { getNextDocumentNumber } from "@/core/sequences/next-number";
-import { emitHook } from "@/core/hooks/registry";
 import { dispatchTenantWebhooks } from "@/core/webhooks/dispatcher";
 import { appendAuditLog } from "@/core/audit/chain";
 import {
@@ -27,6 +25,8 @@ import {
   toQtyString,
 } from "@/lib/decimal";
 import { parseBookingUnitsConfig } from "./config";
+import { reserveUnitAtomically } from "./service";
+import { logger } from "@/lib/logger";
 
 const uuidSchema = z.string().uuid();
 
@@ -133,155 +133,6 @@ const bookUnitSchema = z
   })
   .strict();
 
-export async function reserveUnitAtomically(params: {
-  tenantId: string;
-  unitId: string;
-  partyId: string;
-  bookingType: "SHIFT_SEAT" | "BED_STAY" | "PLOT_HOLD" | "PLOT_SALE";
-  shiftName?: string;
-  amount: string;
-  depositAmount: string;
-  confirmImmediately: boolean;
-  notes?: string;
-  actorUserId: string | null;
-  actorRole?: string | null;
-  ipAddress?: string | null;
-  userAgent?: string | null;
-}) {
-  return db.transaction(async (tx) => {
-    // Verify partyId belongs strictly to params.tenantId
-    const [party] = await tx
-      .select({ id: coreParties.id })
-      .from(coreParties)
-      .where(and(eq(coreParties.id, params.partyId), eq(coreParties.tenantId, params.tenantId)))
-      .limit(1);
-    if (!party) throw new Error("Party not found in current tenant.");
-
-    const [unit] = await tx
-      .select()
-      .from(modUnitsItems)
-      .where(and(eq(modUnitsItems.id, params.unitId), eq(modUnitsItems.tenantId, params.tenantId)))
-      .limit(1)
-      .for("update");
-
-    if (!unit) throw new Error("Unit not found.");
-
-    if (unit.status === "HELD") {
-      const activeHolds = await tx
-        .select()
-        .from(modUnitsBookings)
-        .where(
-          and(
-            eq(modUnitsBookings.tenantId, params.tenantId),
-            eq(modUnitsBookings.unitId, unit.id),
-            eq(modUnitsBookings.status, "HELD"),
-          ),
-        )
-        .for("update");
-
-      const now = Date.now();
-      let anyUnexpired = false;
-      for (const h of activeHolds) {
-        if (h.holdExpiresAt && new Date(h.holdExpiresAt).getTime() < now) {
-          await tx
-            .update(modUnitsBookings)
-            .set({ status: "EXPIRED", updatedAt: new Date() })
-            .where(eq(modUnitsBookings.id, h.id));
-        } else {
-          anyUnexpired = true;
-        }
-      }
-      if (anyUnexpired) {
-        throw new Error(`Unit ${unit.code} is already HELD by another booking.`);
-      }
-    } else if (unit.status !== "AVAILABLE") {
-      throw new Error(`Unit ${unit.code} is currently ${unit.status} and cannot be booked.`);
-    }
-
-    const [modRow] = await tx
-      .select({ configJson: tenantModules.configJson })
-      .from(tenantModules)
-      .where(
-        and(eq(tenantModules.tenantId, params.tenantId), eq(tenantModules.moduleKey, "booking_units")),
-      )
-      .limit(1);
-    const cfg = parseBookingUnitsConfig(modRow?.configJson);
-
-    if (params.bookingType === "SHIFT_SEAT" && !cfg.enableShiftBookings) {
-      throw new Error("Shift seat bookings are disabled for this tenant.");
-    }
-
-    const bookingNumber = await getNextDocumentNumber(params.tenantId, "BOOKING", tx);
-    const bookingId = nodeCrypto.randomUUID();
-    const nowDate = new Date();
-    const holdExpiresAt = params.confirmImmediately
-      ? null
-      : new Date(nowDate.getTime() + cfg.holdDurationHours * 3_600_000);
-
-    const nextUnitStatus = params.confirmImmediately
-      ? params.bookingType === "PLOT_SALE"
-        ? "SOLD"
-        : "OCCUPIED"
-      : "HELD";
-
-    await tx.insert(modUnitsBookings).values({
-      id: bookingId,
-      tenantId: params.tenantId,
-      bookingNumber,
-      unitId: unit.id,
-      partyId: params.partyId,
-      bookingType: params.bookingType,
-      shiftName: params.shiftName || null,
-      startDate: nowDate,
-      holdExpiresAt,
-      amount: toMoneyString(params.amount),
-      depositAmount: toMoneyString(params.depositAmount),
-      status: params.confirmImmediately ? "CONFIRMED" : "HELD",
-      notes: params.notes || null,
-      customFieldsJson: {},
-      createdBy: params.actorUserId,
-    });
-
-    await tx
-      .update(modUnitsItems)
-      .set({ status: nextUnitStatus, updatedAt: nowDate })
-      .where(eq(modUnitsItems.id, unit.id));
-
-    if (params.confirmImmediately) {
-      await emitHook(
-        "booking.confirmed",
-        {
-          tenantId: params.tenantId,
-          bookingId,
-          bookingNumber,
-          unitId: unit.id,
-          partyId: params.partyId,
-          amount: toMoneyString(params.amount),
-          actorUserId: params.actorUserId,
-        },
-        tx,
-      );
-    }
-
-    await appendAuditLog(
-      {
-        tenantId: params.tenantId,
-        actorUserId: params.actorUserId,
-        actorRole: params.actorRole ?? "staff",
-        action: params.confirmImmediately ? "booking.confirmed" : "booking.held",
-        resourceType: "mod_units_booking",
-        resourceId: bookingId,
-        ipAddress: params.ipAddress ?? null,
-        userAgent: params.userAgent ?? null,
-        payload: { bookingNumber, unitCode: unit.code, nextUnitStatus },
-      },
-      tx,
-    );
-
-    return { ok: true, bookingId, bookingNumber, status: nextUnitStatus };
-  });
-}
-
 export async function bookUnitAction(raw: unknown) {
   const ctx = await requireActionContext({
     moduleKey: "booking_units",
@@ -317,7 +168,9 @@ export async function bookUnitAction(raw: unknown) {
         partyId: input.partyId,
         amount: toMoneyString(input.amount),
       },
-    }).catch(() => {});
+    }).catch((err) => {
+      logger.error({ err, tenantId: ctx.tenantId, bookingId: res.bookingId }, "Webhook dispatch failed after booking.confirmed");
+    });
   }
 
   revalidatePath("/units");
@@ -333,6 +186,21 @@ export async function releaseUnitHoldAction(rawBookingId: string) {
   const bookingId = uuidSchema.parse(rawBookingId);
 
   await db.transaction(async (tx) => {
+    // Read unitId non-locking first, then lock unit BEFORE booking to match reserveUnitAtomically (prevents AB-BA deadlock)
+    const [peek] = await tx
+      .select({ unitId: modUnitsBookings.unitId })
+      .from(modUnitsBookings)
+      .where(and(eq(modUnitsBookings.id, bookingId), eq(modUnitsBookings.tenantId, ctx.tenantId)))
+      .limit(1);
+    if (!peek) throw new Error("Booking not found.");
+
+    await tx
+      .select({ id: modUnitsItems.id })
+      .from(modUnitsItems)
+      .where(and(eq(modUnitsItems.id, peek.unitId), eq(modUnitsItems.tenantId, ctx.tenantId)))
+      .limit(1)
+      .for("update");
+
     const [bkg] = await tx
       .select()
       .from(modUnitsBookings)
@@ -348,10 +216,20 @@ export async function releaseUnitHoldAction(rawBookingId: string) {
       .update(modUnitsBookings)
       .set({ status: "RELEASED", updatedAt: new Date() })
       .where(eq(modUnitsBookings.id, bkg.id));
-    await tx
-      .update(modUnitsItems)
-      .set({ status: "AVAILABLE", updatedAt: new Date() })
-      .where(and(eq(modUnitsItems.id, bkg.unitId), eq(modUnitsItems.tenantId, ctx.tenantId)));
+
+    const remainingActive = await tx
+      .select({ id: modUnitsBookings.id, status: modUnitsBookings.status })
+      .from(modUnitsBookings)
+      .where(and(eq(modUnitsBookings.unitId, bkg.unitId), eq(modUnitsBookings.tenantId, ctx.tenantId)));
+    const hasOtherActive = remainingActive.some(
+      (r) => r.id !== bkg.id && (r.status === "HELD" || r.status === "CONFIRMED"),
+    );
+    if (!hasOtherActive) {
+      await tx
+        .update(modUnitsItems)
+        .set({ status: "AVAILABLE", updatedAt: new Date() })
+        .where(and(eq(modUnitsItems.id, bkg.unitId), eq(modUnitsItems.tenantId, ctx.tenantId)));
+    }
 
     await appendAuditLog(
       {
@@ -380,7 +258,10 @@ const meterSchema = z
     currentReading: z.coerce.number().min(0).max(10_000_000),
     ratePerUnit: z.coerce.number().positive().max(1000),
   })
-  .strict();
+  .strict()
+  .refine((m) => (m.currentReading - m.previousReading) * m.ratePerUnit <= 9_999_999_999.99, {
+    message: "Meter charge exceeds supported maximum.",
+  });
 
 export async function recordMeterReadingAction(raw: unknown) {
   const ctx = await requireActionContext({

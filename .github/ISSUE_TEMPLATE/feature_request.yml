@@ -1,0 +1,26 @@
+name: Feature Request / Vertical Proposal
+description: Propose a platform improvement or new toggleable module
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or business workflow
+      description: What real-world problem does this solve?
+    validations:
+      required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: Proposed solution
+      description: Describe the module, preset, policy flag, or API change you'd like to see.
+    validations:
+      required: true
+  - type: checkboxes
+    id: constraints
+    attributes:
+      label: Compatibility checks
+      options:
+        - label: Works on both MariaDB 10.11+ and MySQL 8.4 LTS
+        - label: Requires zero Redis and zero Chromium in production
+        - label: Toggleable per tenant without affecting other verticals

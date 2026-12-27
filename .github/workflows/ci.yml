@@ -64,11 +64,13 @@ jobs:
       - run: pnpm audit --audit-level=high
       - run: pnpm typecheck
       - run: pnpm lint
+      - run: pnpm check:docs
       - run: pnpm db:migrate
       - run: pnpm db:seed
       - run: pnpm test:unit
       - run: pnpm test:integration
       - run: pnpm build
+      - run: git diff --exit-code src/db/embedded-migrations.ts
       - run: NEXT_OUTPUT_MODE=standalone pnpm build
 
   security:

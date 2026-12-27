@@ -23,7 +23,7 @@ import {
 } from "@/core/crypto";
 import { appendAuditLog, createAuditCheckpoint, verifyAuditChain } from "@/core/audit/chain";
 import { getNextDocumentNumber } from "@/core/sequences/next-number";
-import { reserveUnitAtomically } from "@/modules/booking_units/actions";
+import { reserveUnitAtomically } from "@/modules/booking_units/service";
 import { emitHook } from "@/core/hooks/registry";
 import { ensureAllModuleHooksRegistered } from "@/core/hooks/bootstrap";
 

@@ -87,15 +87,15 @@ export default async function PrintDocumentPage({
         : null;
 
     return (
-      <div className="min-h-screen bg-slate-100 p-6">
-        <div className="no-print mx-auto mb-4 flex max-w-3xl items-center justify-between">
-          <Link href={ctx.portalScope ? "/portal" : "/billing"} className="text-xs font-medium text-slate-600 hover:text-slate-900">
+      <main className="min-h-screen bg-slate-100 p-3 sm:p-6">
+        <div className="no-print mx-auto mb-4 flex max-w-3xl flex-wrap items-center justify-between gap-2">
+          <Link href={ctx.portalScope ? "/portal" : "/billing"} className="inline-flex min-h-9 items-center text-sm font-medium text-slate-700 hover:text-slate-950">
             ← Back
           </Link>
-          <div className="flex gap-2">
+          <div className="flex flex-wrap gap-2">
             <a
               href={`/api/pdf/invoice/${inv.id}?template=${encodeURIComponent(sp.template ?? inv.printTemplate)}`}
-              className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium"
+              className="inline-flex min-h-9 items-center rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-50"
             >
               Download PDF
             </a>
@@ -103,19 +103,19 @@ export default async function PrintDocumentPage({
           </div>
         </div>
         <div
-          className={`print-sheet mx-auto border border-slate-200 bg-white p-8 shadow-lg ${
-            isThermal ? "print-thermal-80mm max-w-[300px] p-4 font-mono text-xs" : "max-w-3xl"
+          className={`print-sheet mx-auto border border-slate-200 bg-white shadow-lg ${
+            isThermal ? "print-thermal-80mm max-w-[300px] p-4 font-mono text-xs" : "max-w-3xl p-4 sm:p-8"
           }`}
         >
-          <div className="flex justify-between border-b-2 border-teal-700 pb-4">
-            <div>
-              <h1 className="text-xl font-bold text-teal-800">{profile?.legalName}</h1>
+          <div className="flex flex-col gap-3 border-b-2 border-teal-700 pb-4 sm:flex-row sm:justify-between">
+            <div className="min-w-0">
+              <h1 className="text-lg font-bold text-teal-800 sm:text-xl">{profile?.legalName}</h1>
               <p className="text-xs text-slate-600">
                 {[profile?.addressLine, profile?.city, profile?.state].filter(Boolean).join(", ")}
               </p>
               {profile?.gstinMasked && <p className="text-xs font-mono">GSTIN: {profile.gstinMasked}</p>}
             </div>
-            <div className="text-right">
+            <div className="sm:text-right">
               <div className="text-xs font-bold uppercase text-slate-500">
                 {inv.invoiceType === "PATTI" ? "विक्री पट्टी / PATTI" : inv.taxMode === "GST" ? "TAX INVOICE" : "BILL OF SUPPLY"}
               </div>
@@ -138,29 +138,31 @@ export default async function PrintDocumentPage({
               <div>हमाली (Hamali): -{formatINR(mandi.hamaliCharge)} | तुलाई (Tulai): -{formatINR(mandi.tulaiCharge)} | कमिशन ({mandi.commissionPct}%): -{formatINR(mandi.commissionAmount)}</div>
             </div>
           ) : (
-            <table className="w-full border-collapse text-xs">
-              <thead>
-                <tr className="border-y border-slate-300 bg-slate-50">
-                  <th className="py-2 text-left">Description</th>
-                  <th className="py-2 text-right">Qty</th>
-                  <th className="py-2 text-right">Rate</th>
-                  <th className="py-2 text-right">Total</th>
-                </tr>
-              </thead>
-              <tbody>
-                {lines.map((l) => (
-                  <tr key={l.id} className="border-b border-slate-200">
-                    <td className="py-2">{l.description}</td>
-                    <td className="py-2 text-right font-mono">{l.qty}</td>
-                    <td className="py-2 text-right font-mono">{l.rate}</td>
-                    <td className="py-2 text-right font-mono font-semibold">{formatINR(l.lineTotal)}</td>
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[260px] border-collapse text-xs">
+                <thead>
+                  <tr className="border-y border-slate-300 bg-slate-50">
+                    <th className="py-2 pr-2 text-left">Description</th>
+                    <th className="py-2 px-1 text-right">Qty</th>
+                    <th className="py-2 px-1 text-right">Rate</th>
+                    <th className="py-2 pl-2 text-right">Total</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody>
+                  {lines.map((l) => (
+                    <tr key={l.id} className="border-b border-slate-200">
+                      <td className="py-2 pr-2">{l.description}</td>
+                      <td className="py-2 px-1 text-right font-mono">{l.qty}</td>
+                      <td className="py-2 px-1 text-right font-mono">{l.rate}</td>
+                      <td className="py-2 pl-2 text-right font-mono font-semibold">{formatINR(l.lineTotal)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           )}
 
-          <div className="mt-4 ml-auto w-60 space-y-1 text-xs">
+          <div className="mt-4 w-full space-y-1 text-xs sm:ml-auto sm:w-60">
             <div className="flex justify-between"><span>Subtotal</span><span>{formatINR(inv.subtotal)}</span></div>
             {Number(inv.discountTotal) > 0 && <div className="flex justify-between"><span>Discount / Deductions</span><span>-{formatINR(inv.discountTotal)}</span></div>}
             {Number(inv.cgstTotal) > 0 && <div className="flex justify-between"><span>CGST</span><span>{formatINR(inv.cgstTotal)}</span></div>}
@@ -176,18 +178,18 @@ export default async function PrintDocumentPage({
 
           {inv.notes && <p className="mt-4 text-xs text-slate-600"><strong>Notes:</strong> {inv.notes}</p>}
 
-          <div className="mt-6 flex items-center justify-between border-t border-slate-200 pt-4 text-[10px] text-slate-600">
-            <div>
+          <div className="mt-6 flex flex-col gap-4 border-t border-slate-200 pt-4 text-[10px] text-slate-600 sm:flex-row sm:items-center sm:justify-between">
+            <div className="min-w-0">
               {inv.docSignatureId ? (
                 <>
                   <div className="font-semibold text-teal-800">Quantum-Safe Verified (Ed25519 + ML-DSA-65)</div>
-                  <div className="font-mono">{inv.docSignatureId}</div>
+                  <div className="break-all font-mono">{inv.docSignatureId}</div>
                 </>
               ) : (
                 <div className="font-semibold text-amber-700">Unsigned Draft — Finalize to generate PQC seal</div>
               )}
             </div>
-            <div className="flex gap-3">
+            <div className="flex shrink-0 gap-3">
               {upiQr && (
                 <div className="text-center">
                   {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -205,7 +207,7 @@ export default async function PrintDocumentPage({
             </div>
           </div>
         </div>
-      </div>
+      </main>
     );
   }
 
@@ -249,15 +251,15 @@ export default async function PrintDocumentPage({
 
     const copies = ["CONSIGNOR COPY", "CONSIGNEE COPY", "DRIVER / OFFICE COPY"];
     return (
-      <div className="min-h-screen space-y-6 bg-slate-100 p-6">
-        <div className="no-print mx-auto flex max-w-3xl justify-between">
-          <Link href={ctx.portalScope ? "/portal" : "/logistics"} className="text-xs font-medium text-slate-600">
+      <main className="min-h-screen space-y-6 bg-slate-100 p-3 sm:p-6">
+        <div className="no-print mx-auto flex max-w-3xl flex-wrap items-center justify-between gap-2">
+          <Link href={ctx.portalScope ? "/portal" : "/logistics"} className="inline-flex min-h-9 items-center text-sm font-medium text-slate-700 hover:text-slate-950">
             ← Back
           </Link>
-          <div className="flex gap-2">
+          <div className="flex flex-wrap gap-2">
             <a
               href={`/api/pdf/lr/${lr.id}`}
-              className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium"
+              className="inline-flex min-h-9 items-center rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-50"
             >
               Download 3-Copy PDF
             </a>
@@ -265,25 +267,25 @@ export default async function PrintDocumentPage({
           </div>
         </div>
         {copies.map((copy, idx) => (
-          <div key={copy} className={`print-sheet mx-auto max-w-3xl border border-slate-200 bg-white p-8 shadow ${idx < 2 ? "print-page-break" : ""}`}>
-            <div className="flex justify-between border-b-2 border-teal-700 pb-3">
+          <div key={copy} className={`print-sheet mx-auto max-w-3xl border border-slate-200 bg-white p-4 shadow sm:p-8 ${idx < 2 ? "print-page-break" : ""}`}>
+            <div className="flex flex-col gap-2 border-b-2 border-teal-700 pb-3 sm:flex-row sm:justify-between">
               <div>
-                <h2 className="text-lg font-bold text-teal-800">{profile?.legalName}</h2>
+                <h1 className="text-lg font-bold text-teal-800">{profile?.legalName}</h1>
                 <p className="text-xs text-slate-500">{lr.originCity} → {lr.destinationCity}</p>
               </div>
-              <div className="text-right">
+              <div className="sm:text-right">
                 <span className="rounded bg-teal-700 px-2 py-0.5 text-[10px] font-bold text-white">{copy}</span>
                 <div className="mt-1 font-mono font-bold">{lr.lrNumber}</div>
                 <div className="text-xs">{lr.paymentType} • {formatDateShort(lr.lrDate)}</div>
               </div>
             </div>
-            <div className="mt-4 grid grid-cols-2 gap-4 text-xs">
+            <div className="mt-4 grid grid-cols-1 gap-3 text-xs sm:grid-cols-2 sm:gap-4">
               <div><strong>Consignor:</strong> {consignor?.name}</div>
               <div><strong>Consignee:</strong> {consignee?.name}</div>
               <div><strong>Goods:</strong> {lr.descriptionOfGoods}</div>
               <div><strong>Packages:</strong> {lr.packagesCount} pkgs | Actual: {lr.actualWeightKg} kg | Charged: {lr.chargedWeightKg} kg</div>
             </div>
-            <div className="mt-4 ml-auto w-56 space-y-1 text-xs">
+            <div className="mt-4 w-full space-y-1 text-xs sm:ml-auto sm:w-56">
               <div className="flex justify-between"><span>Freight</span><span>{formatINR(lr.freightAmount)}</span></div>
               <div className="flex justify-between"><span>Hamali</span><span>{formatINR(lr.hamaliAmount)}</span></div>
               <div className="flex justify-between"><span>Docket Charge</span><span>{formatINR(lr.docketCharge)}</span></div>
@@ -292,15 +294,15 @@ export default async function PrintDocumentPage({
               </div>
             </div>
             {qrDataUrl && (
-              <div className="mt-4 flex items-center justify-between border-t border-slate-200 pt-3 text-[10px] text-slate-600">
-                <span className="font-mono">PQC Seal: {lr.docSignatureId}</span>
+              <div className="mt-4 flex flex-col gap-3 border-t border-slate-200 pt-3 text-[10px] text-slate-600 sm:flex-row sm:items-center sm:justify-between">
+                <span className="break-all font-mono">PQC Seal: {lr.docSignatureId}</span>
                 {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img src={qrDataUrl} alt="LR PQC Verification QR" className="h-16 w-16" />
+                <img src={qrDataUrl} alt="LR PQC Verification QR" className="h-16 w-16 shrink-0" />
               </div>
             )}
           </div>
         ))}
-      </div>
+      </main>
     );
   }
 

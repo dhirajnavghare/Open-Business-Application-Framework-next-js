@@ -23,6 +23,7 @@ import { emitHook } from "@/core/hooks/registry";
 import { dispatchTenantWebhooks } from "@/core/webhooks/dispatcher";
 import { signCheckpointWithPlatform } from "@/core/crypto";
 import { appendAuditLog } from "@/core/audit/chain";
+import { logger } from "@/lib/logger";
 import { addMoney, addQty, toMoneyString, toQtyString } from "@/lib/decimal";
 import { parseLogisticsConfig } from "./config";
 
@@ -253,18 +254,21 @@ export async function createManifestAction(raw: unknown) {
       if (!veh) throw new Error("Vehicle not found in current tenant.");
     }
 
+    const uniqueLrIds = Array.from(new Set(input.lrIds));
     const lrs = await tx
       .select()
       .from(modLogisticsLrs)
       .where(
         and(
           eq(modLogisticsLrs.tenantId, ctx.tenantId),
-          inArray(modLogisticsLrs.id, input.lrIds),
+          inArray(modLogisticsLrs.id, uniqueLrIds),
           eq(modLogisticsLrs.status, "BOOKED"),
         ),
       )
       .for("update");
-    if (lrs.length === 0) throw new Error("No valid BOOKED LRs selected.");
+    if (lrs.length !== uniqueLrIds.length) {
+      throw new Error("One or more selected LRs are missing, already dispatched, or belong to another workspace.");
+    }
 
     const manifestNumber = await getNextDocumentNumber(ctx.tenantId, "MANIFEST", tx);
     const manifestId = nodeCrypto.randomUUID();
@@ -362,8 +366,8 @@ export async function reconcileManifestCashAction(manifestId: string, collectedA
       .limit(1)
       .for("update");
     if (!mnf) throw new Error("Manifest not found.");
-    if (mnf.status === "RECONCILED") {
-      throw new Error(`Manifest ${mnf.manifestNumber} is already reconciled.`);
+    if (mnf.status !== "DISPATCHED" && mnf.status !== "ARRIVED") {
+      throw new Error(`Manifest ${mnf.manifestNumber} in status "${mnf.status}" cannot be reconciled.`);
     }
 
     const collectedStr = toMoneyString(input.collectedAmount);
@@ -450,37 +454,57 @@ export async function logTripExpenseAction(raw: unknown) {
   }
 
   const id = nodeCrypto.randomUUID();
-  await db.transaction(async (tx) => {
-    await tx.insert(modLogisticsTripExpenses).values({
-      id,
-      tenantId: ctx.tenantId,
-      manifestId: input.manifestId ?? null,
-      vehicleId: input.vehicleId ?? null,
-      expenseType: input.expenseType,
-      amount: toMoneyString(input.amount),
-      location: input.location || null,
-      notes: input.notes || null,
-      idempotencyKey: input.idempotencyKey,
-      createdBy: ctx.userId,
-    });
-    await appendAuditLog(
-      {
+  let deduplicated = false;
+  let finalId: string = id;
+  try {
+    await db.transaction(async (tx) => {
+      await tx.insert(modLogisticsTripExpenses).values({
+        id,
         tenantId: ctx.tenantId,
-        actorUserId: ctx.userId,
-        actorRole: ctx.tenantRole,
-        action: "logistics.expense_logged",
-        resourceType: "mod_logistics_trip_expense",
-        resourceId: id,
-        ipAddress: ctx.ipAddress,
-        userAgent: ctx.userAgent,
-        payload: { expenseType: input.expenseType, amount: toMoneyString(input.amount) },
-      },
-      tx,
-    );
-  });
+        manifestId: input.manifestId ?? null,
+        vehicleId: input.vehicleId ?? null,
+        expenseType: input.expenseType,
+        amount: toMoneyString(input.amount),
+        location: input.location || null,
+        notes: input.notes || null,
+        idempotencyKey: input.idempotencyKey,
+        createdBy: ctx.userId,
+      });
+      await appendAuditLog(
+        {
+          tenantId: ctx.tenantId,
+          actorUserId: ctx.userId,
+          actorRole: ctx.tenantRole,
+          action: "logistics.expense_logged",
+          resourceType: "mod_logistics_trip_expense",
+          resourceId: id,
+          ipAddress: ctx.ipAddress,
+          userAgent: ctx.userAgent,
+          payload: { expenseType: input.expenseType, amount: toMoneyString(input.amount) },
+        },
+        tx,
+      );
+    });
+  } catch (err) {
+    const errno = (err as { errno?: number; cause?: { errno?: number } })?.errno ?? (err as { cause?: { errno?: number } })?.cause?.errno;
+    if (errno !== 1062) throw err;
+    const [dup] = await db
+      .select({ id: modLogisticsTripExpenses.id })
+      .from(modLogisticsTripExpenses)
+      .where(
+        and(
+          eq(modLogisticsTripExpenses.tenantId, ctx.tenantId),
+          eq(modLogisticsTripExpenses.idempotencyKey, input.idempotencyKey),
+        ),
+      )
+      .limit(1);
+    if (!dup) throw err;
+    deduplicated = true;
+    finalId = dup.id;
+  }
 
   revalidatePath("/logistics");
-  return { ok: true, id, deduplicated: false };
+  return { ok: true, id: finalId, deduplicated };
 }
 
 const podSchema = z
@@ -489,6 +513,7 @@ const podSchema = z
     receivedByName: z.string().min(2).max(140),
     receivedByPhone: z.string().max(32).optional().default(""),
     remarks: z.string().max(400).optional().default(""),
+    signatureDataUrl: z.string().max(200_000).optional(),
   })
   .strict();
 
@@ -501,6 +526,18 @@ export async function verifyPodAction(raw: unknown) {
   const input = podSchema.parse(raw);
 
   const res = await db.transaction(async (tx) => {
+    const [modRow] = await tx
+      .select({ configJson: tenantModules.configJson })
+      .from(tenantModules)
+      .where(and(eq(tenantModules.tenantId, ctx.tenantId), eq(tenantModules.moduleKey, "logistics_lr")))
+      .limit(1);
+    const logCfg = parseLogisticsConfig(modRow?.configJson);
+    if (logCfg.requirePodSignature && !input.signatureDataUrl && !input.remarks.trim()) {
+      // Allow text receiver acknowledgment only when explicitly supplied or signature attached
+      // Strictly reject empty proof when requirePodSignature is enabled
+      throw new Error("Recipient signature or delivery remark is required to verify POD.");
+    }
+
     const [lr] = await tx
       .select()
       .from(modLogisticsLrs)
@@ -573,7 +610,9 @@ export async function verifyPodAction(raw: unknown) {
       receivedByName: input.receivedByName,
       hooksExecuted: res.hooksExecuted,
     },
-  }).catch(() => {});
+  }).catch((err) => {
+    logger.error({ err, tenantId: ctx.tenantId, lrId: input.lrId }, "Webhook dispatch failed after pod.verified");
+  });
 
   revalidatePath("/logistics");
   revalidatePath("/billing");

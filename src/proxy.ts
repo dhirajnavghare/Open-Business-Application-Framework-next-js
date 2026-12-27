@@ -2,6 +2,7 @@ import { NextResponse, type NextRequest } from "next/server";
 
 const PROTECTED_PREFIXES = [
   "/dashboard",
+  "/account",
   "/platform-admin",
   "/billing",
   "/inventory",
@@ -9,6 +10,15 @@ const PROTECTED_PREFIXES = [
   "/logistics",
   "/recovery",
   "/portal",
+  "/broker",
+  "/gate",
+  "/rmc",
+  "/ipd",
+  "/events",
+  "/jars",
+  "/solar",
+  "/mill",
+  "/jewellery",
   "/print",
 ];
 

@@ -3,11 +3,10 @@
 import nodeCrypto from "node:crypto";
 import { revalidatePath } from "next/cache";
 import { updateTag } from "next/cache";
-import { and, asc, desc, eq } from "drizzle-orm";
+import { and, asc, eq } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "@/db";
 import {
-  coreWebhookDeliveries,
   coreWebhooks,
   tenantCustomFields,
   tenantDomains,
@@ -305,18 +304,70 @@ export async function deleteTenantDomainAction(raw: unknown) {
   const admin = await requirePlatformAdminAction("domain-delete");
   const { tenantId, id } = z.object({ tenantId: uuidSchema, id: uuidSchema }).strict().parse(raw);
 
-  await db
-    .delete(tenantDomains)
-    .where(and(eq(tenantDomains.id, id), eq(tenantDomains.tenantId, tenantId)));
-  await appendAuditLog({
-    tenantId,
-    actorUserId: admin.userId,
-    actorRole: "platform_admin",
-    action: "tenant_domain.deleted",
-    resourceType: "tenant_domain",
-    resourceId: id,
-    ipAddress: admin.ipAddress,
-    userAgent: admin.userAgent,
+  await db.transaction(async (tx) => {
+    const [existing] = await tx
+      .select({ id: tenantDomains.id, domain: tenantDomains.domain })
+      .from(tenantDomains)
+      .where(and(eq(tenantDomains.id, id), eq(tenantDomains.tenantId, tenantId)))
+      .limit(1)
+      .for("update");
+    if (!existing) throw new Error("Domain not found in this workspace.");
+
+    await tx
+      .delete(tenantDomains)
+      .where(and(eq(tenantDomains.id, id), eq(tenantDomains.tenantId, tenantId)));
+    await appendAuditLog(
+      {
+        tenantId,
+        actorUserId: admin.userId,
+        actorRole: "platform_admin",
+        action: "tenant_domain.deleted",
+        resourceType: "tenant_domain",
+        resourceId: id,
+        ipAddress: admin.ipAddress,
+        userAgent: admin.userAgent,
+        payload: { domain: existing.domain },
+      },
+      tx,
+    );
+  });
+
+  updateTag(tenantConfigTag(tenantId));
+  revalidatePath(`/platform-admin/tenants/${tenantId}`);
+  return { ok: true };
+}
+
+export async function verifyTenantDomainAction(raw: unknown) {
+  const admin = await requirePlatformAdminAction("domain-verify");
+  const { tenantId, id } = z.object({ tenantId: uuidSchema, id: uuidSchema }).strict().parse(raw);
+
+  await db.transaction(async (tx) => {
+    const [existing] = await tx
+      .select({ id: tenantDomains.id, domain: tenantDomains.domain })
+      .from(tenantDomains)
+      .where(and(eq(tenantDomains.id, id), eq(tenantDomains.tenantId, tenantId)))
+      .limit(1)
+      .for("update");
+    if (!existing) throw new Error("Domain not found in this workspace.");
+
+    await tx
+      .update(tenantDomains)
+      .set({ verifiedAt: new Date() })
+      .where(and(eq(tenantDomains.id, id), eq(tenantDomains.tenantId, tenantId)));
+    await appendAuditLog(
+      {
+        tenantId,
+        actorUserId: admin.userId,
+        actorRole: "platform_admin",
+        action: "tenant_domain.verified",
+        resourceType: "tenant_domain",
+        resourceId: id,
+        ipAddress: admin.ipAddress,
+        userAgent: admin.userAgent,
+        payload: { domain: existing.domain },
+      },
+      tx,
+    );
   });
 
   updateTag(tenantConfigTag(tenantId));
@@ -473,61 +524,6 @@ export async function exportTenantBlueprintAction(rawTenantId: string) {
       blueprint: blueprintPayload,
       signatureHybrid,
       anchorSlh,
-    },
-  };
-}
-
-export async function listTenantGovernanceData(tenantId: string) {
-  const [customFields, webhooks, deliveries, domains, quotaRows] = await Promise.all([
-    db
-      .select()
-      .from(tenantCustomFields)
-      .where(eq(tenantCustomFields.tenantId, tenantId))
-      .orderBy(asc(tenantCustomFields.entityType), asc(tenantCustomFields.fieldKey)),
-    db
-      .select({
-        id: coreWebhooks.id,
-        name: coreWebhooks.name,
-        url: coreWebhooks.url,
-        eventsJson: coreWebhooks.eventsJson,
-        active: coreWebhooks.active,
-        createdAt: coreWebhooks.createdAt,
-      })
-      .from(coreWebhooks)
-      .where(eq(coreWebhooks.tenantId, tenantId))
-      .orderBy(desc(coreWebhooks.createdAt)),
-    db
-      .select({
-        id: coreWebhookDeliveries.id,
-        webhookId: coreWebhookDeliveries.webhookId,
-        eventType: coreWebhookDeliveries.eventType,
-        status: coreWebhookDeliveries.status,
-        statusCode: coreWebhookDeliveries.statusCode,
-        error: coreWebhookDeliveries.error,
-        createdAt: coreWebhookDeliveries.createdAt,
-      })
-      .from(coreWebhookDeliveries)
-      .where(eq(coreWebhookDeliveries.tenantId, tenantId))
-      .orderBy(desc(coreWebhookDeliveries.createdAt))
-      .limit(20),
-    db
-      .select()
-      .from(tenantDomains)
-      .where(eq(tenantDomains.tenantId, tenantId))
-      .orderBy(asc(tenantDomains.domain)),
-    db.select().from(tenantQuotas).where(eq(tenantQuotas.tenantId, tenantId)).limit(1),
-  ]);
-
-  return {
-    customFields,
-    webhooks,
-    deliveries,
-    domains,
-    quotas: quotaRows[0] ?? {
-      maxUsers: 25,
-      maxBranches: 5,
-      maxMonthlyInvoices: 2000,
-      maxStorageMb: 1024,
     },
   };
 }

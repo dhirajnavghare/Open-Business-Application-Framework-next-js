@@ -2,18 +2,19 @@
 
 OBAF runs cleanly on **Hostinger hPanel Managed Node.js** with **zero root access**, **zero Redis**, and **zero Chromium runtime**.
 
-## 1. Prerequisites
-- Hostinger Business or Cloud Web Hosting plan with **Managed Node.js 24 LTS** enabled.
-- A MariaDB database created in **hPanel → Databases → Management** (use `utf8mb4` / `utf8mb4_unicode_ci`).
+## 1. Prerequisites & Resources
+- Hostinger Business or Cloud Web Hosting plan with **Managed Node.js 24 LTS** enabled (recommended: ≥ 2 vCPU, ≥ 1.5 GB RAM for smooth Next.js builds).
+- A MariaDB database created in **hPanel → Databases → Management** (charset `utf8mb4`, collation `utf8mb4_unicode_ci`).
 - Cloudflare Free Proxy (recommended) in front of your domain for `X25519MLKEM768` post-quantum edge TLS.
 
 ## 2. Configure Git Deployment in hPanel
 1. Go to **hPanel → Websites → Manage → Advanced → Git** (or Managed Node.js App).
-2. Connect your repository branch (`main`).
-3. Select **Node.js version: 24 LTS**.
-4. Build command: `pnpm install && pnpm build`
-5. Start command: `pnpm start`
-6. Leave `NEXT_OUTPUT_MODE` **unset** (uses standard `next start`).
+2. Connect `https://github.com/dhirajnavghare/Open-Business-Application-Framework-next-js` (branch `main`).
+3. Select **Node.js version: 24 LTS** and package manager **pnpm**.
+4. Build command: `pnpm run build` (runs `sw:build`, `db:embed`, and `next build`).
+5. Output directory: `.next`.
+6. Start command: `pnpm start`.
+7. Leave `NEXT_OUTPUT_MODE` **unset** (uses standard `next start`).
 
 ## 3. Environment Variables (`.env`)
 ```env
@@ -25,12 +26,21 @@ DEPLOYMENT_MODE=multi_tenant
 
 APP_URL=https://app.yourdomain.com
 BETTER_AUTH_URL=https://app.yourdomain.com
+
+# Separate database variables (never combined into DATABASE_URL)
 MYSQL_HOST=localhost
 MYSQL_PORT=3306
 MYSQL_USER=<db_user>
 MYSQL_PASSWORD=<db_pass>
 MYSQL_DATABASE=<db_name>
+MYSQL_ALLOW_PUBLIC_KEY_RETRIEVAL=false
 DB_POOL_MAX=5
+
+# Automatic advisory-locked embedded migrations & safe initial bootstrap on startup
+AUTO_MIGRATE=true
+AUTO_BOOTSTRAP=true
+SEED_ADMIN_EMAIL=<your-admin-email>
+SEED_ADMIN_PASSWORD=<min-8-char-strong-password>
 
 BETTER_AUTH_SECRET=<64-hex-chars>
 OBAF_MASTER_KEY_HEX=<64-hex-chars>
@@ -50,13 +60,16 @@ Generate secrets via SSH/local terminal:
 node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
 ```
 
-## 4. Initialize Database Schema & Seed
-Run once over hPanel SSH Terminal:
+> **Security note:** Once your initial `platform_admin` account exists, remove `SEED_ADMIN_PASSWORD` from `.env` (or rotate the password via the UI) and never commit `.env`.
+
+## 4. Database Schema & Bootstrap
+Because `pnpm build` embeds SQL migrations into `src/db/embedded-migrations.ts`, enabling `AUTO_MIGRATE=true` and `AUTO_BOOTSTRAP=true` initializes the 66-table schema, all 41 industry presets, and your initial `platform_admin` user automatically on first boot.
+
+To run migrations manually over hPanel SSH Terminal instead (set `AUTO_MIGRATE=false`):
 ```bash
 pnpm db:migrate
 pnpm db:seed
 ```
-Immediately change the seeded `admin@obaf.local` password (or set `SEED_ADMIN_EMAIL` / `SEED_ADMIN_PASSWORD` before running `pnpm db:seed`).
 
 ## 5. Configure hPanel HTTP Cron Jobs
 Go to **hPanel → Advanced → Cron Jobs** and add two HTTP jobs (no daemon required):
@@ -77,3 +90,8 @@ Go to **hPanel → Advanced → Cron Jobs** and add two HTTP jobs (no daemon req
    ./scripts/verify-pqc-tls.sh app.yourdomain.com
    ```
    Confirm `X25519MLKEM768` appears in the TLS 1.3 handshake output.
+
+## 7. Backups, Upgrades & Logs
+- **Backups:** Periodically export MariaDB via hPanel or `mysqldump --single-transaction`, archive `./storage/uploads`, and store `OBAF_MASTER_KEY_HEX` + `BETTER_AUTH_SECRET` separately. See [docs/DATABASE.md](docs/DATABASE.md).
+- **Upgrades:** Pull/redeploy `main` (or release tag) in hPanel; `pnpm run build` rebuilds embedded migrations and `AUTO_MIGRATE=true` applies new migrations safely under an advisory lock.
+- **Logs & Health:** Monitor `https://app.yourdomain.com/api/health` and inspect hPanel Node.js application logs. For common build/DB errors, see [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md).

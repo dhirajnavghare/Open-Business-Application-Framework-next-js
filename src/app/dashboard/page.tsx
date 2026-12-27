@@ -30,6 +30,15 @@ const ICONS: Record<ModuleKey, React.ComponentType<{ className?: string }>> = {
   logistics_lr: Truck,
   whatsapp_recovery: MessageCircleMore,
   client_portal: Globe,
+  vertical_dalali: Truck,
+  warehouse_gate: Boxes,
+  rmc_supply: Truck,
+  clinic_ipd: Globe,
+  events_catering: LayoutGrid,
+  route_deposits: Boxes,
+  solar_pipeline: LayoutGrid,
+  agro_mill: Boxes,
+  jewellery_ledger: ReceiptIndianRupee,
 };
 
 const FRIENDLY_MODULE_SUB: Record<ModuleKey, string> = {
@@ -39,6 +48,15 @@ const FRIENDLY_MODULE_SUB: Record<ModuleKey, string> = {
   logistics_lr: "Book LRs, loading manifests, and delivery proofs",
   whatsapp_recovery: "Follow up on pending payments in EN, MR, or HI",
   client_portal: "Preview what your external customers can see",
+  vertical_dalali: "Market-truck hire slips, dalali commission & route P&L",
+  warehouse_gate: "Gate-In/Out timestamps, dock TAT & detention charges",
+  rmc_supply: "Concrete mix chalans, trucks & site delivery totals",
+  clinic_ipd: "IPD beds, TPA pre-auth, referrals & lab report ingest",
+  events_catering: "Event bookings, issued vs returned & damage fees",
+  route_deposits: "Daily 20L jar deliveries, empties balance & deposits",
+  solar_pipeline: "Solar lead-to-commissioning & MSEDCL net-metering",
+  agro_mill: "Input/output yield %, losses & weighbridge tickets",
+  jewellery_ledger: "Fine-gold karigar weights & monthly gold schemes",
 };
 
 const TAX_MODE_LABEL: Record<string, string> = {
@@ -50,8 +68,12 @@ const TAX_MODE_LABEL: Record<string, string> = {
 export default async function DashboardPage() {
   const { ctx, blueprint } = await requireAuthenticatedTenant();
 
-  if (ctx.tenantRole === "portal_client" && blueprint.enabledModules.includes("client_portal")) {
-    redirect("/portal");
+  if (ctx.tenantRole === "portal_client") {
+    redirect(
+      blueprint.enabledModules.includes("client_portal")
+        ? "/portal"
+        : "/module-disabled?module=client_portal",
+    );
   }
 
   const effectiveLanding = resolveEffectiveLandingPath(blueprint);
@@ -129,7 +151,7 @@ export default async function DashboardPage() {
           </Card>
           <Card>
             <CardHeader className="pb-4">
-              <CardDescription>{t("invoice", "Invoice")}s Created</CardDescription>
+              <CardDescription>Total {t("invoice", "Invoice")} Records</CardDescription>
               <CardTitle className="text-3xl">{invoiceCountRow?.value ?? 0}</CardTitle>
             </CardHeader>
           </Card>

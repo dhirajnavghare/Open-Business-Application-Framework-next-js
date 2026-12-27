@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { isValidIsoDate } from "@/lib/date-utils";
 
 export type CustomFieldDefinition = {
   fieldKey: string;
@@ -18,13 +19,21 @@ export function buildCustomFieldsZodSchema(defs: CustomFieldDefinition[]) {
     let fieldSchema: z.ZodTypeAny;
     switch (def.fieldType) {
       case "number":
-        fieldSchema = z.coerce.number().finite();
+        fieldSchema = z.preprocess((v) => {
+          if (v === "" || v === null || v === undefined || typeof v === "boolean") return undefined;
+          if (typeof v === "string" && v.trim() === "") return undefined;
+          const n = Number(v);
+          return Number.isFinite(n) ? n : v;
+        }, z.number().finite());
         break;
       case "boolean":
         fieldSchema = z.boolean();
         break;
       case "date":
-        fieldSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}/, "Expected YYYY-MM-DD date");
+        fieldSchema = z
+          .string()
+          .regex(/^\d{4}-\d{2}-\d{2}$/, "Expected YYYY-MM-DD date")
+          .refine(isValidIsoDate, "Invalid calendar date");
         break;
       case "select":
         if (def.options && def.options.length > 0) {

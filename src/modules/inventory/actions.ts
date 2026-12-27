@@ -19,6 +19,7 @@ import { getNextDocumentNumber } from "@/core/sequences/next-number";
 import { appendAuditLog } from "@/core/audit/chain";
 import { addQty, compareQty, mulQtyByRate, subQty, toMoneyString, toQtyString } from "@/lib/decimal";
 import { parseCsvObjects } from "@/lib/csv";
+import { isValidIsoDate } from "@/lib/date-utils";
 import { parseInventoryConfig } from "./config";
 
 const createGodownSchema = z
@@ -78,11 +79,12 @@ const grnInwardSchema = z
     expiryDate: z
       .string()
       .regex(/^\d{4}-\d{2}-\d{2}$/, "Expiry date must be YYYY-MM-DD")
+      .refine(isValidIsoDate, "Expiry date is not a valid calendar date")
       .optional()
       .or(z.literal("")),
     qty: z.coerce.number().positive().max(1_000_000),
-    unitCost: z.coerce.number().min(0).max(100_000_000).default(0),
-    mrp: z.coerce.number().min(0).max(100_000_000).default(0),
+    unitCost: z.coerce.number().min(0).max(100_000_000).optional(),
+    mrp: z.coerce.number().min(0).max(100_000_000).optional(),
     notes: z.string().max(400).optional().default(""),
   })
   .strict();
@@ -156,8 +158,8 @@ export async function recordGrnInwardAction(raw: unknown) {
         expiryDate,
         qtyAvailable: newBalance,
         qtyReserved: "0.0000",
-        unitCost: toMoneyString(input.unitCost),
-        mrp: toMoneyString(input.mrp),
+        unitCost: toMoneyString(input.unitCost ?? 0),
+        mrp: toMoneyString(input.mrp ?? 0),
         customFieldsJson: {},
       });
     } else {
@@ -168,8 +170,8 @@ export async function recordGrnInwardAction(raw: unknown) {
         .set({
           qtyAvailable: newBalance,
           expiryDate: expiryDate ?? existingBatch.expiryDate,
-          unitCost: toMoneyString(input.unitCost),
-          mrp: toMoneyString(input.mrp),
+          ...(input.unitCost !== undefined ? { unitCost: toMoneyString(input.unitCost) } : {}),
+          ...(input.mrp !== undefined ? { mrp: toMoneyString(input.mrp) } : {}),
           updatedAt: new Date(),
         })
         .where(eq(modInventoryBatches.id, batchId));
@@ -238,6 +240,20 @@ export async function recordOutwardDispatchAction(raw: unknown) {
       .for("update");
     if (!batch) throw new Error("Batch not found.");
 
+    const [modRow] = await tx
+      .select({ configJson: tenantModules.configJson })
+      .from(tenantModules)
+      .where(and(eq(tenantModules.tenantId, ctx.tenantId), eq(tenantModules.moduleKey, "inventory")))
+      .limit(1);
+    const invCfg = parseInventoryConfig(modRow?.configJson);
+    if (invCfg.enforceBatchExpiry && batch.expiryDate) {
+      const expEnd = new Date(batch.expiryDate);
+      expEnd.setUTCHours(23, 59, 59, 999);
+      if (expEnd.getTime() < Date.now()) {
+        throw new Error(`Batch ${batch.batchNumber} has expired and cannot be dispatched.`);
+      }
+    }
+
     const qtyStr = toQtyString(input.qty);
     const remaining = subQty(batch.qtyAvailable, qtyStr);
     if (compareQty(remaining, "0.0000") < 0) {
@@ -296,7 +312,10 @@ const hamaliSchema = z
     rate: z.coerce.number().min(0).max(1_000_000),
     notes: z.string().max(300).optional().default(""),
   })
-  .strict();
+  .strict()
+  .refine((h) => h.bagsOrPallets * h.rate <= 9_999_999_999.99, {
+    message: "Hamali total exceeds supported maximum.",
+  });
 
 export async function logHamaliAction(raw: unknown) {
   const ctx = await requireActionContext({
@@ -386,8 +405,11 @@ export async function importCatalogCsvAction(rawCsvText: unknown) {
   }
 
   let imported = 0;
+  let skipped = 0;
+  const errors: string[] = [];
   await db.transaction(async (tx) => {
-    for (const r of rawRows) {
+    for (let i = 0; i < rawRows.length; i++) {
+      const r = rawRows[i]!;
       const candidate = csvImportRowSchema.safeParse({
         sku: (r.sku ?? "").trim().toUpperCase(),
         name: (r.name ?? "").trim(),
@@ -396,7 +418,13 @@ export async function importCatalogCsvAction(rawCsvText: unknown) {
         salePrice: r.saleprice ?? r.sale_price ?? r.price ?? "0",
         taxRate: r.taxrate ?? r.tax_rate ?? r.gst ?? "0",
       });
-      if (!candidate.success) continue;
+      if (!candidate.success) {
+        skipped++;
+        if (errors.length < 5) {
+          errors.push(`Row ${i + 2}: ${candidate.error.issues[0]?.message ?? "invalid row"}`);
+        }
+        continue;
+      }
       const v = candidate.data;
 
       await tx
@@ -446,5 +474,5 @@ export async function importCatalogCsvAction(rawCsvText: unknown) {
 
   revalidatePath("/inventory");
   revalidatePath("/billing");
-  return { ok: true, imported };
+  return { ok: true, imported, skipped, errors };
 }

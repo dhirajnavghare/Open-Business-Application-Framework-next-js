@@ -1,6 +1,7 @@
 import type { NextRequest } from "next/server";
 import { getCronSecret } from "@/lib/env";
 import { timingSafeEqualStr } from "@/core/crypto/signatures";
+import { getTrustedClientIp } from "./client-ip";
 import { checkRateLimit } from "./rate-limiter";
 
 /**
@@ -12,10 +13,7 @@ export async function authorizeCronRequest(
   req: NextRequest,
   bucket: string,
 ): Promise<{ ok: true } | { ok: false; status: 401 | 429; message: string }> {
-  const ip =
-    req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ??
-    req.headers.get("x-real-ip") ??
-    "local";
+  const ip = getTrustedClientIp(req.headers) ?? "untrusted-local";
 
   const rl = await checkRateLimit({
     bucketKey: `cron:${bucket}:${ip}`,

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useId, useState } from "react";
 import { AlertCircle, HelpCircle, Info, Search, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/fields";
@@ -65,8 +65,11 @@ export function ConfirmDialog({
   onConfirm: () => void | Promise<void>;
   onCancel: () => void;
 }) {
+  const titleId = useId();
+  const descId = useId();
   useEffect(() => {
     if (!open) return;
+    const prevFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape" && !busy) onCancel();
     };
@@ -76,6 +79,7 @@ export function ConfirmDialog({
     return () => {
       document.body.style.overflow = prevOverflow;
       window.removeEventListener("keydown", onKey);
+      prevFocused?.focus();
     };
   }, [open, busy, onCancel]);
 
@@ -86,8 +90,8 @@ export function ConfirmDialog({
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-[1px]"
       role="alertdialog"
       aria-modal="true"
-      aria-labelledby="confirm-dialog-title"
-      aria-describedby="confirm-dialog-desc"
+      aria-labelledby={titleId}
+      aria-describedby={descId}
       onClick={() => {
         if (!busy) onCancel();
       }}
@@ -106,10 +110,10 @@ export function ConfirmDialog({
             <AlertCircle className="h-5 w-5" aria-hidden="true" />
           </div>
           <div className="min-w-0 flex-1">
-            <h2 id="confirm-dialog-title" className="text-base font-semibold text-slate-900">
+            <h2 id={titleId} className="text-base font-semibold text-slate-900">
               {title}
             </h2>
-            <p id="confirm-dialog-desc" className="mt-1.5 text-sm leading-relaxed text-slate-600">
+            <p id={descId} className="mt-1.5 text-sm leading-relaxed text-slate-600">
               {description}
             </p>
           </div>
@@ -221,6 +225,9 @@ export function HelpTip({ label, text }: { label: string; text: string }) {
         type="button"
         onClick={() => setOpen((o) => !o)}
         onBlur={() => setOpen(false)}
+        onKeyDown={(e) => {
+          if (e.key === "Escape") setOpen(false);
+        }}
         aria-label={`Explain ${label}`}
         aria-expanded={open}
         className="inline-flex h-5 w-5 items-center justify-center rounded-full text-slate-500 hover:bg-slate-200 hover:text-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--obaf-primary)]"
@@ -230,7 +237,7 @@ export function HelpTip({ label, text }: { label: string; text: string }) {
       {open && (
         <span
           role="tooltip"
-          className="absolute bottom-full left-1/2 z-40 mb-2 w-56 -translate-x-1/2 rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs font-normal leading-relaxed text-white shadow-lg"
+          className="fixed bottom-4 left-4 right-4 z-50 rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs font-normal leading-relaxed text-white shadow-lg sm:absolute sm:bottom-full sm:left-1/2 sm:right-auto sm:mb-2 sm:w-56 sm:-translate-x-1/2"
         >
           {text}
         </span>
@@ -273,7 +280,18 @@ export function TabBar<T extends string>({
             type="button"
             role="tab"
             aria-selected={selected}
+            tabIndex={selected ? 0 : -1}
             onClick={() => onChange(tab.key)}
+            onKeyDown={(e) => {
+              const idx = tabs.findIndex((t) => t.key === tab.key);
+              if (e.key === "ArrowRight") {
+                e.preventDefault();
+                onChange(tabs[(idx + 1) % tabs.length]!.key);
+              } else if (e.key === "ArrowLeft") {
+                e.preventDefault();
+                onChange(tabs[(idx - 1 + tabs.length) % tabs.length]!.key);
+              }
+            }}
             className={cn(
               "inline-flex min-h-10 shrink-0 items-center gap-1.5 rounded-lg border px-3.5 py-2 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--obaf-primary)] cursor-pointer",
               selected

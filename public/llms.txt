@@ -1,0 +1,39 @@
+# Open Business Application Framework (OBAF)
+
+> AGPL-3.0-only quantum-safe, capability-driven modular business application platform (`@obaf/*`) built with Next.js 16.5, Drizzle ORM, MariaDB 10.11+ / MySQL 8.4 LTS, Better Auth, and Node.js 24 LTS.
+
+## Key Docs
+- [README.md](/README.md): Overview, 15 modules, quick start, scripts
+- [ARCHITECTURE.md](/ARCHITECTURE.md): Modular monolith, 4-gate tenant isolation, startup lifecycle
+- [CRYPTOGRAPHY.md](/CRYPTOGRAPHY.md): Dual-provider FIPS 203/204/205 PQC (native OpenSSL 3.5+ / @noble/post-quantum)
+- [SECURITY.md](/SECURITY.md): Security policy, threat model, disclosure process
+- [CONTRIBUTING.md](/CONTRIBUTING.md): Dev workflow, module scaffolding, portability & security rules
+- [docs/API.md](/docs/API.md): Health, auth, PDF, attachments, cron, device-key bridge & webhook APIs
+- [docs/DATABASE.md](/docs/DATABASE.md): 65 app tables (+1 __drizzle_migrations), portability rules, embedded migrations, backup/restore
+- [docs/TROUBLESHOOTING.md](/docs/TROUBLESHOOTING.md): Hostinger, Turbopack, MySQL 8.4, bootstrap, Gitleaks & SHA-256 Git fixes
+- [docs/FAQ.md](/docs/FAQ.md): Licensing, hosting, PQC, modules & upgrades
+- [DEPLOY_HOSTINGER_WEB.md](/DEPLOY_HOSTINGER_WEB.md): Shared/Cloud Web Hosting deploy guide
+- [DEPLOY_VPS.md](/DEPLOY_VPS.md): Docker Compose + Caddy PQC VPS deploy guide
+
+## Architecture Constraints (Strict)
+- Use `src/proxy.ts` exporting `proxy` (never `middleware.ts`).
+- `cacheComponents: true`: use `'use cache'` only on pure data helpers taking explicit `tenantId` + `cacheTag('tenant:${tenantId}:config')`.
+- Dual DB compatibility: `utf8mb4_unicode_ci` only, zero SQL defaults on `TEXT`/`JSON`, `DECIMAL(12,2)` money, `DECIMAL(12,4)` weights/quantities, InnoDB `SELECT ... FOR UPDATE` for critical transitions.
+- Zero Redis, zero Chromium runtime, zero always-on worker daemons.
+- Never place unauthenticated mutating or tenant-data-reading helpers inside `"use server"` files; keep internal helpers in `service.ts` / query modules.
+- Edge bridges (`/api/integrations/lab-watcher`, `/api/integrations/weighbridge`) require per-tenant SHA3-256-hashed scoped device keys (never `CRON_SECRET`).
+- Git repository uses SHA-256 object format.
+
+## Primary Commands
+- `pnpm dev` — Local dev server (Turbopack)
+- `pnpm build` — `sw:build` + `db:embed` + `next build`
+- `pnpm build:standalone` — Docker standalone build (`NEXT_OUTPUT_MODE=standalone`)
+- `pnpm typecheck` — `next typegen && tsc --noEmit`
+- `pnpm lint` — ESLint
+- `pnpm test:unit` / `pnpm test:integration` / `pnpm test:e2e`
+- `pnpm check:docs` — Verify governance files, license match, relative links, and dependency licenses
+- `pnpm create:module <key>` — Scaffold a new module
+- `pnpm crypto:rotate-keys [slug]` — Rotate tenant PQC DEK
+
+## License
+GNU Affero General Public License v3.0 (`AGPL-3.0-only`).

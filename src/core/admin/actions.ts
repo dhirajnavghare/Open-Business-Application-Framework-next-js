@@ -439,28 +439,41 @@ export async function updateTenantBrandingAction(rawInput: unknown) {
   const input = updateTerminologySchema.parse(rawInput);
   const safeLanding = safeRedirectPath(input.defaultLandingPath, "/dashboard");
 
-  await db
-    .update(tenantProfiles)
-    .set({
-      primaryColor: input.primaryColor,
-      accentColor: input.accentColor,
-      taxMode: input.taxMode,
-      defaultLandingPath: safeLanding,
-      terminologyJson: input.terminology,
-      updatedAt: new Date(),
-    })
-    .where(eq(tenantProfiles.tenantId, input.tenantId));
+  await db.transaction(async (tx) => {
+    const [existing] = await tx
+      .select({ tenantId: tenantProfiles.tenantId })
+      .from(tenantProfiles)
+      .where(eq(tenantProfiles.tenantId, input.tenantId))
+      .limit(1)
+      .for("update");
+    if (!existing) throw new Error("Tenant profile not found.");
 
-  await appendAuditLog({
-    tenantId: input.tenantId,
-    actorUserId: admin.userId,
-    actorRole: "platform_admin",
-    action: "tenant.branding_updated",
-    resourceType: "tenant_profile",
-    resourceId: input.tenantId,
-    ipAddress: admin.ipAddress,
-    userAgent: admin.userAgent,
-    payload: { taxMode: input.taxMode, primaryColor: input.primaryColor, defaultLandingPath: safeLanding },
+    await tx
+      .update(tenantProfiles)
+      .set({
+        primaryColor: input.primaryColor,
+        accentColor: input.accentColor,
+        taxMode: input.taxMode,
+        defaultLandingPath: safeLanding,
+        terminologyJson: input.terminology,
+        updatedAt: new Date(),
+      })
+      .where(eq(tenantProfiles.tenantId, input.tenantId));
+
+    await appendAuditLog(
+      {
+        tenantId: input.tenantId,
+        actorUserId: admin.userId,
+        actorRole: "platform_admin",
+        action: "tenant.branding_updated",
+        resourceType: "tenant_profile",
+        resourceId: input.tenantId,
+        ipAddress: admin.ipAddress,
+        userAgent: admin.userAgent,
+        payload: { taxMode: input.taxMode, primaryColor: input.primaryColor, defaultLandingPath: safeLanding },
+      },
+      tx,
+    );
   });
 
   updateTag(tenantConfigTag(input.tenantId));

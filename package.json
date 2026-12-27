@@ -2,7 +2,29 @@
   "name": "@obaf/platform",
   "version": "1.0.0",
   "description": "Open Business Application Framework (OBAF) — Quantum-Safe, Capability-Driven Modular Business Platform",
-  "license": "Apache-2.0",
+  "license": "AGPL-3.0-only",
+  "homepage": "https://obaf.dev",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/dhirajnavghare/Open-Business-Application-Framework-next-js.git"
+  },
+  "bugs": {
+    "url": "https://github.com/dhirajnavghare/Open-Business-Application-Framework-next-js/issues"
+  },
+  "keywords": [
+    "obaf",
+    "erp",
+    "modular-monolith",
+    "nextjs",
+    "drizzle-orm",
+    "mariadb",
+    "mysql",
+    "post-quantum-cryptography",
+    "multi-tenant",
+    "gst-billing",
+    "logistics",
+    "pwa"
+  ],
   "private": true,
   "type": "module",
   "packageManager": "pnpm@12.16.1",
@@ -24,6 +46,7 @@
     "db:seed": "tsx src/db/seed.ts",
     "crypto:rotate-keys": "tsx scripts/rotate-keys.ts",
     "create:module": "tsx scripts/create-module.ts",
+    "check:docs": "tsx scripts/verify-repo-docs.ts",
     "test": "vitest run tests/unit",
     "test:unit": "vitest run tests/unit",
     "test:integration": "vitest run tests/integration",

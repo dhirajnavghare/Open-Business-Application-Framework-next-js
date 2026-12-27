@@ -4,7 +4,7 @@ import { db } from "@/db";
 import { tenantModules, tenantProfiles, tenants } from "@/db/schema";
 import { MODULE_KEYS, MODULE_MANIFESTS, type ModuleKey } from "@/core/config/modules";
 import { requirePlatformAdmin } from "@/core/security/guard";
-import { listTenantGovernanceData } from "@/core/admin/governance-actions";
+import { listTenantGovernanceData } from "@/core/admin/governance-queries";
 import { TenantModuleMatrix } from "@/components/admin/tenant-module-matrix";
 import { TenantGovernancePanel } from "@/components/admin/tenant-governance-panel";
 import { Badge } from "@/components/ui/card";

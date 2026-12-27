@@ -15,7 +15,17 @@ COPY . .
 ENV NEXT_TELEMETRY_DISABLED=1
 ENV NEXT_OUTPUT_MODE=standalone
 ENV NODE_ENV=production
-RUN pnpm build
+RUN MYSQL_HOST=build-only.invalid \
+    MYSQL_PORT=3306 \
+    MYSQL_USER=build_only \
+    MYSQL_PASSWORD=build_only_placeholder \
+    MYSQL_DATABASE=obaf_build \
+    APP_URL=https://build-only.invalid \
+    BETTER_AUTH_URL=https://build-only.invalid \
+    BETTER_AUTH_SECRET=build-only-placeholder-secret-never-used-at-runtime \
+    OBAF_MASTER_KEY_HEX="$(node -e "process.stdout.write('ab'.repeat(32))")" \
+    CRON_SECRET=build-only-placeholder-cron-never-used-at-runtime \
+    pnpm build
 
 FROM node:24-bookworm-slim AS runner
 WORKDIR /app

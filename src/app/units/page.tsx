@@ -11,6 +11,9 @@ export default async function UnitsPage() {
     <UnitsWorkspace
       gridMode={cfg.gridMode}
       defaultElectricityRate={cfg.defaultElectricityRate}
+      holdDurationHours={cfg.holdDurationHours}
+      enableSubMeterSplitting={cfg.enableSubMeterSplitting}
+      enableShiftBookings={cfg.enableShiftBookings}
       groups={data.groups}
       units={data.units}
       bookings={data.bookings}

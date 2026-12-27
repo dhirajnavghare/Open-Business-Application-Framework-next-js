@@ -2,12 +2,13 @@ import { NextResponse, type NextRequest } from "next/server";
 import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "@/db";
-import { coreAttachments, member } from "@/db/schema";
+import { coreAttachments, member, tenants } from "@/db/schema";
 import { auth } from "@/lib/auth";
 import { getStorageAdapter } from "@/core/storage";
 import { verifyDownloadToken } from "@/core/security/upload-validation";
 import { hasRolePermission, resolveActiveTenantId } from "@/core/security/guard";
 import { appendAuditLog } from "@/core/audit/chain";
+import { logger } from "@/lib/logger";
 
 const uuidSchema = z.string().uuid();
 
@@ -30,6 +31,26 @@ export async function GET(
     return NextResponse.json({ error: "Access denied." }, { status: 403 });
   }
 
+  const [liveTenant] = await db
+    .select({ status: tenants.status })
+    .from(tenants)
+    .where(eq(tenants.id, tenantId))
+    .limit(1);
+  if (!liveTenant || liveTenant.status !== "ACTIVE") {
+    return NextResponse.json({ error: "Workspace is inactive." }, { status: 403 });
+  }
+
+  // Always enforce live membership even when a signed download token is supplied
+  const globalRole = String((session.user as { role?: string }).role ?? "user");
+  if (globalRole !== "platform_admin") {
+    const [m] = await db
+      .select({ role: member.role })
+      .from(member)
+      .where(and(eq(member.organizationId, tenantId), eq(member.userId, session.user.id)))
+      .limit(1);
+    if (!m) return NextResponse.json({ error: "Access denied." }, { status: 403 });
+  }
+
   const [att] = await db
     .select()
     .from(coreAttachments)
@@ -40,21 +61,8 @@ export async function GET(
   }
 
   const token = request.nextUrl.searchParams.get("token");
-  if (token) {
-    const tokenOk = verifyDownloadToken(att.id, tenantId, token, session.user.id);
-    if (!tokenOk) {
-      return NextResponse.json({ error: "Download link expired or invalid." }, { status: 403 });
-    }
-  } else {
-    const globalRole = String((session.user as { role?: string }).role ?? "user");
-    if (globalRole !== "platform_admin") {
-      const [m] = await db
-        .select({ role: member.role })
-        .from(member)
-        .where(and(eq(member.organizationId, tenantId), eq(member.userId, session.user.id)))
-        .limit(1);
-      if (!m) return NextResponse.json({ error: "Access denied." }, { status: 403 });
-    }
+  if (token && !verifyDownloadToken(att.id, tenantId, token, session.user.id)) {
+    return NextResponse.json({ error: "Download link expired or invalid." }, { status: 403 });
   }
 
   const storage = getStorageAdapter();
@@ -88,6 +96,15 @@ export async function DELETE(
   const tenantId = await resolveActiveTenantId(session, request.headers);
   if (!tenantId) {
     return NextResponse.json({ error: "Access denied." }, { status: 403 });
+  }
+
+  const [liveTenant] = await db
+    .select({ status: tenants.status })
+    .from(tenants)
+    .where(eq(tenants.id, tenantId))
+    .limit(1);
+  if (!liveTenant || liveTenant.status !== "ACTIVE") {
+    return NextResponse.json({ error: "Workspace is inactive." }, { status: 403 });
   }
 
   const globalRole = String((session.user as { role?: string }).role ?? "user");
@@ -135,6 +152,10 @@ export async function DELETE(
     );
   });
 
-  await getStorageAdapter().delete(att.storageKey).catch(() => {});
+  await getStorageAdapter()
+    .delete(att.storageKey)
+    .catch((err) => {
+      logger.error({ err, tenantId, attachmentId: att.id, storageKey: att.storageKey }, "Failed to remove deleted attachment from storage");
+    });
   return NextResponse.json({ ok: true });
 }

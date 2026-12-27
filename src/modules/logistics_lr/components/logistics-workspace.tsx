@@ -112,7 +112,6 @@ export function LogisticsWorkspace({ lrs, parties, vehicles, manifests, expenses
   const [expAmt, setExpAmt] = useState("1500");
   const [expLoc, setExpLoc] = useState("Wardha Highway");
   const [expNotes, setExpNotes] = useState("");
-  const [forceOffline, setForceOffline] = useState(false);
 
   // Manifest hubs
   const [originHub, setOriginHub] = useState("Nagpur Hub");
@@ -227,10 +226,14 @@ export function LogisticsWorkspace({ lrs, parties, vehicles, manifests, expenses
       notes: expNotes.trim(),
       queuedAt: new Date().toISOString(),
     };
-    if (forceOffline || !navigator.onLine) {
-      await enqueueOfflineExpense(payload);
-      await refreshQueue();
-      toast.warning("No connection — saved on this device. Tap Sync when online.");
+    if (!navigator.onLine) {
+      try {
+        await enqueueOfflineExpense(payload);
+        await refreshQueue();
+        toast.warning("No connection — saved on this device. Tap Sync when online.");
+      } catch {
+        toast.error("Could not save offline on this device (browser storage blocked or full).");
+      }
       return;
     }
     setBusy(true);
@@ -240,9 +243,13 @@ export function LogisticsWorkspace({ lrs, parties, vehicles, manifests, expenses
       setExpNotes("");
       router.refresh();
     } catch {
-      await enqueueOfflineExpense(payload);
-      await refreshQueue();
-      toast.warning("Could not reach server — saved safely on this device.");
+      try {
+        await enqueueOfflineExpense(payload);
+        await refreshQueue();
+        toast.warning("Could not reach server — saved safely on this device.");
+      } catch {
+        toast.error("Could not save expense online or on this device. Please try again.");
+      }
     } finally {
       setBusy(false);
     }
@@ -605,10 +612,6 @@ export function LogisticsWorkspace({ lrs, parties, vehicles, manifests, expenses
                 <div className="space-y-1.5"><Label htmlFor="exp-amt">Amount (₹)</Label><Input id="exp-amt" type="number" step="0.01" min="0.01" value={expAmt} onChange={(e) => setExpAmt(e.target.value)} /></div>
                 <div className="space-y-1.5"><Label htmlFor="exp-loc">Location / Highway</Label><Input id="exp-loc" value={expLoc} onChange={(e) => setExpLoc(e.target.value)} /></div>
                 <div className="space-y-1.5"><Label htmlFor="exp-notes">Notes (optional)</Label><Input id="exp-notes" value={expNotes} onChange={(e) => setExpNotes(e.target.value)} /></div>
-                <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
-                  <input type="checkbox" checked={forceOffline} onChange={(e) => setForceOffline(e.target.checked)} className="h-4 w-4 accent-amber-600" />
-                  <WifiOff className="h-3.5 w-3.5 text-amber-700" aria-hidden="true" /> Test saving offline (without uploading)
-                </label>
                 <Button type="submit" size="lg" className="w-full" disabled={busy}>Save Expense</Button>
               </form>
               {offlineQueue.length > 0 && (

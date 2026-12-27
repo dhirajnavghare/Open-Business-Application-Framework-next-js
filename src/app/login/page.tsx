@@ -146,10 +146,10 @@ function LoginForm() {
 
 export default function LoginPage() {
   return (
-    <div className="flex min-h-screen flex-col items-center justify-center bg-slate-100 px-4 py-10">
+    <main className="flex min-h-screen flex-col items-center justify-center bg-slate-100 px-4 py-10">
       <Suspense fallback={<div className="text-sm text-slate-600">Loading sign-in form...</div>}>
         <LoginForm />
       </Suspense>
-    </div>
+    </main>
   );
 }

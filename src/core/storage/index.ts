@@ -33,6 +33,16 @@ async function assertSafeLocalKey(baseDir: string, key: string): Promise<string>
     if (!parentReal.startsWith(realBase + path.sep) && parentReal !== realBase) {
       throw new Error("Symlink escape blocked.");
     }
+    try {
+      const targetReal = await fs.realpath(resolved);
+      if (!targetReal.startsWith(realBase + path.sep)) {
+        throw new Error("Symlink escape blocked.");
+      }
+    } catch (targetErr) {
+      if ((targetErr as NodeJS.ErrnoException).code !== "ENOENT") {
+        throw targetErr;
+      }
+    }
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
       throw err;

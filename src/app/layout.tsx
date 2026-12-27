@@ -15,7 +15,7 @@ export const metadata: Metadata = {
     template: "%s | OBAF",
   },
   description:
-    "Apache-2.0 quantum-safe, capability-driven modular business application platform.",
+    "AGPL-3.0 quantum-safe, capability-driven modular business application platform.",
   openGraph: {
     type: "website",
     title: "OBAF — Open Business Application Framework",
@@ -27,7 +27,7 @@ export const metadata: Metadata = {
     card: "summary",
     title: "OBAF — Open Business Application Framework",
     description:
-      "Apache-2.0 quantum-safe modular business platform (Next.js 16.5, MariaDB/MySQL, NIST FIPS 203/204/205).",
+      "AGPL-3.0 quantum-safe modular business platform (Next.js 16.5, MariaDB/MySQL, NIST FIPS 203/204/205).",
   },
 };
 

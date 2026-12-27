@@ -12,6 +12,7 @@ import {
 } from "@/core/config/tenant-blueprint";
 import type { ModuleKey, ModulePermission } from "@/core/config/modules";
 import { checkRateLimit } from "./rate-limiter";
+import { getTrustedClientIp } from "./client-ip";
 import { getEnv } from "@/lib/env";
 
 export type ObafRole =
@@ -106,15 +107,7 @@ export async function getRequestSession() {
 }
 
 function getClientIp(hdrs: Headers): string | null {
-  const env = getEnv();
-  if (env.TRUST_PROXY_HEADERS) {
-    return (
-      hdrs.get("x-forwarded-for")?.split(",")[0]?.trim() ??
-      hdrs.get("x-real-ip") ??
-      null
-    );
-  }
-  return hdrs.get("x-real-ip") ?? hdrs.get("x-forwarded-for")?.split(",")[0]?.trim() ?? null;
+  return getTrustedClientIp(hdrs);
 }
 
 export async function resolveActiveTenantId(
