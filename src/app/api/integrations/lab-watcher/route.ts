@@ -4,6 +4,7 @@ import { z } from "zod";
 import { db } from "@/db";
 import { modLabReferrals } from "@/db/schema";
 import { authorizeIntegrationRequest } from "@/core/security/integration-auth";
+import { readJsonBodyWithLimit } from "@/core/security/request-body";
 import { appendAuditLog } from "@/core/audit/chain";
 import { percentOfMoney, toMoneyString } from "@/lib/decimal";
 
@@ -29,13 +30,9 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: auth.message }, { status: auth.status });
   }
 
-  let body: unknown;
-  try {
-    body = await request.json();
-  } catch {
-    return NextResponse.json({ error: "Invalid JSON payload." }, { status: 400 });
-  }
-  const parsed = ingestSchema.safeParse(body);
+  const bodyRes = await readJsonBodyWithLimit(request, 256 * 1024);
+  if (!bodyRes.ok) return bodyRes.response;
+  const parsed = ingestSchema.safeParse(bodyRes.data);
   if (!parsed.success) {
     return NextResponse.json(
       { error: "Validation failed.", issues: parsed.error.flatten().fieldErrors },

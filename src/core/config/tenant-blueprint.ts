@@ -99,10 +99,13 @@ export async function getCachedTenantBlueprint(tenantId: string): Promise<Tenant
     if (row.enabled && !expired) {
       enabledModules.push(row.moduleKey);
     }
-    moduleConfigs[row.moduleKey] = {
+    const merged: Record<string, unknown> = {
       ...MODULE_MANIFESTS[row.moduleKey].defaultConfig,
       ...(row.configJson ?? {}),
     };
+    // Never leak server-only device key hashes into RSC/client blueprint payloads
+    delete merged.integrationTokenHash;
+    moduleConfigs[row.moduleKey] = merged;
   }
 
   return {

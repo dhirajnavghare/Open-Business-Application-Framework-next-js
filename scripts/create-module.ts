@@ -94,7 +94,7 @@ import { requireActionContext } from "@/core/security/guard";
 const inputSchema = z.object({ name: z.string().min(2).max(160) }).strict();
 
 export async function ping${pascal}Action(raw: unknown) {
-  const ctx = await requireActionContext({ permission: "write", rateLimitBucket: "${rawKey}:ping" });
+  const ctx = await requireActionContext({ moduleKey: "${rawKey}", permission: "write", rateLimitBucket: "${rawKey}:ping" });
   const input = inputSchema.parse(raw);
   revalidatePath("/${rawKey}");
   return { ok: true, tenantId: ctx.tenantId, name: input.name };

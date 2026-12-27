@@ -1,12 +1,15 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { and, eq, gte, inArray, sql } from "drizzle-orm";
-import { db } from "@/db";
+import type mysql from "mysql2/promise";
+import { and, eq, gte, inArray } from "drizzle-orm";
+import { db, pool } from "@/db";
 import { modRecoveryOutbox, tenantModules, tenants } from "@/db/schema";
 import { authorizeCronRequest } from "@/core/security/cron-auth";
 import { getRecoveryWorkspaceData } from "@/modules/whatsapp_recovery/queries";
 import { dispatchReminderRecord } from "@/modules/whatsapp_recovery/service";
 import { parseRecoveryConfig } from "@/modules/whatsapp_recovery/config";
 import { logger } from "@/lib/logger";
+
+const LOCK_NAME = "obaf_daily_reminders";
 
 function startOfTodayIstUtc(): Date {
   // Compute midnight Asia/Kolkata (+05:30) as a UTC Date so dedupe matches local business day
@@ -17,8 +20,8 @@ function startOfTodayIstUtc(): Date {
 
 /**
  * Stateless POST-only HTTP Cron endpoint (Hostinger hPanel Cron or Docker cron).
- * Uses an advisory lock to prevent concurrent cron retries from sending duplicate messages,
- * isolates per-invoice failures, and deduplicates per Asia/Kolkata business day.
+ * Acquires the MySQL/MariaDB advisory lock on a single pinned connection so
+ * `RELEASE_LOCK` always executes on the exact session that acquired it.
  */
 export async function POST(request: NextRequest) {
   const auth = await authorizeCronRequest(request, "daily-reminders");
@@ -26,13 +29,18 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: auth.message }, { status: auth.status });
   }
 
-  const lockRes = await db.execute(sql`SELECT GET_LOCK('obaf_daily_reminders', 5) AS acquired`);
-  const lockRows = (lockRes[0] as unknown as Array<{ acquired?: number | bigint | null }>) ?? [];
-  if (Number(lockRows[0]?.acquired ?? 0) !== 1) {
-    return NextResponse.json({ ok: true, skipped: "Another reminder run is active." });
-  }
-
+  const lockConn = await pool.getConnection();
+  let lockAcquired = false;
   try {
+    const [lockRows] = await lockConn.query<mysql.RowDataPacket[]>(
+      "SELECT GET_LOCK(?, 5) AS acquired",
+      [LOCK_NAME],
+    );
+    lockAcquired = Number(lockRows[0]?.acquired ?? 0) === 1;
+    if (!lockAcquired) {
+      return NextResponse.json({ ok: true, skipped: "Another reminder run is active." });
+    }
+
     const rows = await db
       .select({
         tenantId: tenantModules.tenantId,
@@ -115,6 +123,9 @@ export async function POST(request: NextRequest) {
       failed,
     });
   } finally {
-    await db.execute(sql`SELECT RELEASE_LOCK('obaf_daily_reminders')`).catch(() => {});
+    if (lockAcquired) {
+      await lockConn.query("SELECT RELEASE_LOCK(?)", [LOCK_NAME]).catch(() => {});
+    }
+    lockConn.release();
   }
 }

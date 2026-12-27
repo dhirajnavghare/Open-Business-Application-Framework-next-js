@@ -478,11 +478,17 @@ export async function exportTenantBlueprintAction(rawTenantId: string) {
           terminology: profile.terminologyJson,
         }
       : null,
-    modules: modRows.map((m) => ({
-      moduleKey: m.moduleKey,
-      enabled: m.enabled,
-      configJson: m.configJson,
-    })),
+    modules: modRows.map((m) => {
+      const safeCfg = m.configJson ? { ...(m.configJson as Record<string, unknown>) } : null;
+      if (safeCfg && "integrationTokenHash" in safeCfg) {
+        delete safeCfg.integrationTokenHash;
+      }
+      return {
+        moduleKey: m.moduleKey,
+        enabled: m.enabled,
+        configJson: safeCfg,
+      };
+    }),
     customFields: fieldRows.map((f) => ({
       entityType: f.entityType,
       fieldKey: f.fieldKey,

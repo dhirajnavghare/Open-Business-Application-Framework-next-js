@@ -407,6 +407,10 @@ export async function updateModuleConfigAction(rawInput: unknown) {
     });
   }
 
+  const safeAuditConfig = { ...parsedConfig };
+  if ("integrationTokenHash" in safeAuditConfig) {
+    safeAuditConfig.integrationTokenHash = "[REDACTED]";
+  }
   await appendAuditLog({
     tenantId: input.tenantId,
     actorUserId: admin.userId,
@@ -416,11 +420,11 @@ export async function updateModuleConfigAction(rawInput: unknown) {
     resourceId: input.moduleKey,
     ipAddress: admin.ipAddress,
     userAgent: admin.userAgent,
-    payload: { moduleKey: input.moduleKey, config: parsedConfig },
+    payload: { moduleKey: input.moduleKey, config: safeAuditConfig },
   });
 
   updateTag(tenantConfigTag(input.tenantId));
-  return { ok: true, config: parsedConfig };
+  return { ok: true, config: safeAuditConfig };
 }
 
 const updateTerminologySchema = z

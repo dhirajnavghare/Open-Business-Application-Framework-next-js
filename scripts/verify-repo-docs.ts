@@ -51,6 +51,7 @@ const SKIP_DIRS = new Set(["node_modules", ".next", ".git", "coverage", "playwri
 const APACHE_SCAN_SKIP_FILES = new Set([
   "CHANGELOG.md",
   "docs/FAQ.md",
+  "SECURITY_AUDIT.md",
   "scripts/verify-repo-docs.ts",
 ]);
 

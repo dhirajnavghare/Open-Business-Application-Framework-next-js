@@ -3,6 +3,20 @@ import { z } from "zod";
 const DEV_MASTER_KEY_HEX =
   "0baf0baf0baf0baf0baf0baf0baf0baf0baf0baf0baf0baf0baf0baf0baf0baf";
 const ALL_ZERO_KEY_HEX = "0".repeat(64);
+const DEV_BETTER_AUTH_SECRET = "obaf-dev-only-better-auth-secret-replace-in-production-2026";
+const DEV_CRON_SECRET = "obaf-dev-cron-secret-replace-in-prod";
+const PLACEHOLDER_SECRET_MARKERS = [
+  "replace-with-",
+  "obaf-dev-only-",
+  "obaf-dev-cron-",
+  "build-only-placeholder-",
+  "changeme",
+];
+
+function isPlaceholderSecret(val: string): boolean {
+  const lower = val.toLowerCase();
+  return PLACEHOLDER_SECRET_MARKERS.some((m) => lower.includes(m));
+}
 
 const envSchema = z.object({
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
@@ -41,6 +55,7 @@ const envSchema = z.object({
     .optional()
     .default("false")
     .transform((v) => v === "true" || v === "1"),
+  TRUSTED_PROXY_COUNT: z.coerce.number().int().min(1).max(10).default(1),
   BETTER_AUTH_SECRET: z.string().min(16).optional(),
   BETTER_AUTH_URL: z.string().url().optional(),
   OBAF_MASTER_KEY_HEX: z.string().optional(),
@@ -103,6 +118,15 @@ export function getEnv(): ObafEnv {
       "Set MYSQL_HOST, MYSQL_PORT, MYSQL_USER, MYSQL_PASSWORD, and MYSQL_DATABASE in production mode.",
     );
   }
+  if (
+    parsed.data.NODE_ENV === "production" &&
+    parsed.data.DB_SSL &&
+    !parsed.data.DB_SSL_REJECT_UNAUTHORIZED
+  ) {
+    throw new Error(
+      "DB_SSL_REJECT_UNAUTHORIZED=false is disallowed in production when DB_SSL=true.",
+    );
+  }
   cachedEnv = parsed.data;
   return parsed.data;
 }
@@ -149,23 +173,31 @@ export function getMasterKeyBytes(): Buffer {
 export function getBetterAuthSecret(): string {
   const secret = process.env.BETTER_AUTH_SECRET?.trim();
   if (secret && secret.length >= 32) {
+    if (process.env.NODE_ENV === "production" && isPlaceholderSecret(secret)) {
+      throw new Error(
+        "BETTER_AUTH_SECRET must not use a dev fallback or placeholder value in production.",
+      );
+    }
     return secret;
   }
   if (process.env.NODE_ENV === "production") {
     throw new Error("BETTER_AUTH_SECRET (>= 32 chars) is required in production.");
   }
-  return secret && secret.length >= 16
-    ? secret
-    : "obaf-dev-only-better-auth-secret-replace-in-production-2026";
+  return secret && secret.length >= 16 ? secret : DEV_BETTER_AUTH_SECRET;
 }
 
 export function getCronSecret(): string {
   const secret = process.env.CRON_SECRET?.trim();
-  if (secret && secret.length >= 16) {
+  if (process.env.NODE_ENV === "production") {
+    if (!secret || secret.length < 32) {
+      throw new Error("CRON_SECRET (>= 32 chars) is required in production.");
+    }
+    if (isPlaceholderSecret(secret)) {
+      throw new Error(
+        "CRON_SECRET must not use a dev fallback or placeholder value in production.",
+      );
+    }
     return secret;
   }
-  if (process.env.NODE_ENV === "production") {
-    throw new Error("CRON_SECRET (>= 16 chars) is required in production.");
-  }
-  return "obaf-dev-cron-secret-replace-in-prod";
+  return secret && secret.length >= 16 ? secret : DEV_CRON_SECRET;
 }

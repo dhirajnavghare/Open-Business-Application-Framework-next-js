@@ -72,8 +72,8 @@ export function detectAndValidateMime(
     if (buffer.includes(0x00)) {
       return { ok: false, reason: "CSV file contains binary bytes." };
     }
-    const textSample = buffer.subarray(0, Math.min(2048, buffer.length)).toString("utf8").trimStart().toLowerCase();
-    if (textSample.startsWith("<!doctype") || textSample.startsWith("<html") || textSample.startsWith("<svg") || textSample.startsWith("<script")) {
+    const textSample = buffer.subarray(0, Math.min(16384, buffer.length)).toString("utf8").toLowerCase();
+    if (/(?:<!doctype\s+html|<html\b|<svg\b|<script\b|<iframe\b|<object\b)/i.test(textSample)) {
       return { ok: false, reason: "HTML/SVG content rejected for CSV upload." };
     }
     return { ok: true, mime: "text/csv", ext: "csv" };

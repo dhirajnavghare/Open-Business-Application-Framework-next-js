@@ -42,17 +42,19 @@ export function proxy(request: NextRequest) {
   const { pathname, search } = request.nextUrl;
 
   const isDev = process.env.NODE_ENV !== "production";
+  const isProd = process.env.NODE_ENV === "production";
   const csp = [
     "default-src 'self'",
     `script-src 'self' 'nonce-${nonce}' 'strict-dynamic'${isDev ? " 'unsafe-eval'" : ""}`,
     "style-src 'self' 'unsafe-inline'",
     "img-src 'self' data: blob: https:",
     "font-src 'self' data:",
-    "connect-src 'self' https:",
+    "connect-src 'self'",
     "frame-ancestors 'none'",
     "base-uri 'self'",
     "form-action 'self'",
     "object-src 'none'",
+    ...(isProd ? ["upgrade-insecure-requests"] : []),
   ].join("; ");
 
   const requestHeaders = new Headers(request.headers);
@@ -98,15 +100,20 @@ function applySecurityHeaders(response: NextResponse, csp: string, pathname: str
   response.headers.set("X-Frame-Options", "DENY");
   response.headers.set("X-Content-Type-Options", "nosniff");
   response.headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
+  response.headers.set("Cross-Origin-Opener-Policy", "same-origin");
+  response.headers.set("Cross-Origin-Resource-Policy", "same-origin");
   response.headers.set(
     "Permissions-Policy",
     "camera=(self), microphone=(), geolocation=(self), payment=()",
   );
   if (
     PROTECTED_PREFIXES.some((p) => pathname === p || pathname.startsWith(`${p}/`)) ||
-    pathname.startsWith("/verify")
+    pathname.startsWith("/verify") ||
+    pathname === "/api" ||
+    pathname.startsWith("/api/")
   ) {
     response.headers.set("Cache-Control", "no-store, private");
+    response.headers.set("Vary", "Cookie, Authorization");
     response.headers.set("X-Robots-Tag", "noindex, nofollow");
   }
   if (process.env.NODE_ENV === "production") {
@@ -119,6 +126,6 @@ function applySecurityHeaders(response: NextResponse, csp: string, pathname: str
 
 export const config = {
   matcher: [
-    "/((?!_next/static|_next/image|favicon.ico|icon|apple-icon|sw.js|manifest.webmanifest|robots.txt|sitemap.xml|icons/.*).*)",
+    "/((?!_next/static|_next/image|favicon\\.ico$|icon(?:/|$)|icon-512(?:/|$)|apple-icon(?:/|$)|sw\\.js$|manifest\\.webmanifest$|robots\\.txt$|sitemap\\.xml$|icons/.*).*)",
   ],
 };

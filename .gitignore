@@ -12,9 +12,8 @@ next-env.d.ts
 # Runtime storage & secrets
 /storage/uploads/*
 !/storage/uploads/.gitkeep
-.env
-.env.local
-.env.*.local
+.env*
+!.env.example
 *.pem
 *.key
 

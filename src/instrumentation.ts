@@ -1,12 +1,21 @@
 export async function register() {
   if (process.env.NEXT_RUNTIME === "nodejs") {
-    const [{ ensureBootSelfTest }, { runAutoMigrations }, { runAutoBootstrap }, { logger }] =
+    const [{ ensureBootSelfTest }, { runAutoMigrations }, { runAutoBootstrap }, { logger }, envMod] =
       await Promise.all([
         import("@/core/crypto/selftest"),
         import("@/db/auto-migrate"),
         import("@/db/auto-bootstrap"),
         import("@/lib/logger"),
+        import("@/lib/env"),
       ]);
+
+    // Eagerly fail closed on missing/placeholder production secrets before accepting traffic
+    if (process.env.NODE_ENV === "production" && process.env.NEXT_PHASE !== "phase-production-build") {
+      envMod.getEnv();
+      envMod.getMasterKeyBytes();
+      envMod.getBetterAuthSecret();
+      envMod.getCronSecret();
+    }
 
     let cryptoProvider = "unknown";
     try {
@@ -44,7 +53,6 @@ export async function register() {
           {
             presetsUpserted: boot.presetsUpserted,
             adminCreated: boot.adminCreated,
-            adminEmail: boot.adminEmail,
             adminSkippedReason: boot.adminSkippedReason,
           },
           "OBAF startup bootstrap completed",

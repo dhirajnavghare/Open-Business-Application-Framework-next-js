@@ -4,21 +4,27 @@ on:
   push:
     tags: ["v*"]
 
-permissions:
-  contents: read
-  packages: write
-  id-token: write
-  security-events: write
+permissions: {}
 
 jobs:
   verify-before-release:
+    permissions:
+      contents: read
+      security-events: write
     uses: ./.github/workflows/ci.yml
 
   docker-release:
     needs: verify-before-release
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
         env:
           GIT_DEFAULT_HASH: sha256
       - uses: docker/login-action@v4
@@ -27,22 +33,38 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - uses: docker/setup-buildx-action@v3
+      - name: Build local image for pre-push security scan
+        uses: docker/build-push-action@v7
+        with:
+          load: true
+          tags: obaf-scan:local
+      - name: Scan container image with Trivy (HIGH & CRITICAL)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: image
+          image-ref: obaf-scan:local
+          scanners: vuln,misconfig,secret
+          severity: HIGH,CRITICAL
+          exit-code: "1"
       - name: Build and push obaf/platform image
         id: build
         uses: docker/build-push-action@v7
         with:
           push: true
+          provenance: mode=max
           tags: |
             ghcr.io/${{ github.repository }}:${{ github.ref_name }}
             ghcr.io/${{ github.repository }}:latest
       - name: Install Cosign
         uses: sigstore/cosign-installer@v3
-      - name: Sign container image with keyless Sigstore Cosign
-        run: cosign sign --yes ghcr.io/${{ github.repository }}@${{ steps.build.outputs.digest }}
-      - name: Generate CycloneDX SBOM
+      - name: Sign container image digest with keyless Sigstore Cosign
+        env:
+          IMAGE_REF: ghcr.io/${{ github.repository }}@${{ steps.build.outputs.digest }}
+        run: cosign sign --yes "$IMAGE_REF"
+      - name: Generate CycloneDX SBOM from signed digest
         uses: anchore/sbom-action@v0
         with:
-          image: ghcr.io/${{ github.repository }}:${{ github.ref_name }}
+          image: ghcr.io/${{ github.repository }}@${{ steps.build.outputs.digest }}
           format: cyclonedx-json
           output-file: obaf-image-sbom.cdx.json
       - name: Upload Image SBOM Artifact

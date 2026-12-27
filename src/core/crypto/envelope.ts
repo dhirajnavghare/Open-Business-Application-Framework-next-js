@@ -201,8 +201,11 @@ export async function ensurePlatformCryptoMetadata(conn: DbOrTx = db): Promise<v
 
 export async function ensureTenantDek(
   tenantId: string,
-  conn: DbOrTx = db,
+  conn?: DbOrTx,
 ): Promise<{ kid: string; dek: Uint8Array; keyVersion: number }> {
+  if (!conn) {
+    return db.transaction((tx) => ensureTenantDek(tenantId, tx));
+  }
   // Serialize initial DEK creation/rotation per tenant row to avoid duplicate ACTIVE DEKs
   await conn
     .select({ id: tenants.id })
@@ -328,8 +331,11 @@ async function getTenantDekByKid(
 
 export async function rotateTenantDek(
   tenantId: string,
-  conn: DbOrTx = db,
+  conn?: DbOrTx,
 ): Promise<{ previousKid: string | null; newKid: string; newVersion: number }> {
+  if (!conn) {
+    return db.transaction((tx) => rotateTenantDek(tenantId, tx));
+  }
   // Serialize concurrent rotations on the tenant row BEFORE reading activeRows
   await conn
     .select({ id: tenants.id })

@@ -13,3 +13,10 @@ updates:
       interval: "weekly"
     open-pull-requests-limit: 5
     labels: ["ci", "dependencies"]
+
+  - package-ecosystem: "docker"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+    labels: ["docker", "dependencies"]

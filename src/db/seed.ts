@@ -284,8 +284,14 @@ async function main() {
   }
   console.log(`[db:seed] Upserted ${INDUSTRY_PRESETS.length} industry presets.`);
 
-  const adminEmail = process.env.SEED_ADMIN_EMAIL ?? "admin@obaf.local";
-  const adminPassword = process.env.SEED_ADMIN_PASSWORD ?? "ChangeMe!OBAF2026";
+  const isProdSeed = process.env.NODE_ENV === "production";
+  const adminEmail = process.env.SEED_ADMIN_EMAIL?.trim() || (isProdSeed ? "" : "admin@obaf.local");
+  const adminPassword = process.env.SEED_ADMIN_PASSWORD || (isProdSeed ? "" : "ChangeMe!OBAF2026");
+  if (isProdSeed && (!adminEmail || adminPassword.length < 12)) {
+    throw new Error(
+      "SEED_ADMIN_EMAIL and SEED_ADMIN_PASSWORD (>= 12 chars) must be explicitly set when seeding production.",
+    );
+  }
   const adminId = await ensureUser(adminEmail, "OBAF Platform Admin", adminPassword, "platform_admin");
 
   // Demo Tenant 1: acme-billing (billing_only)

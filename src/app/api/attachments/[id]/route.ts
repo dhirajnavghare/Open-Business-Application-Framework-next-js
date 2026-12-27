@@ -7,6 +7,7 @@ import { auth } from "@/lib/auth";
 import { getStorageAdapter } from "@/core/storage";
 import { verifyDownloadToken } from "@/core/security/upload-validation";
 import { hasRolePermission, resolveActiveTenantId } from "@/core/security/guard";
+import { checkRateLimit } from "@/core/security/rate-limiter";
 import { appendAuditLog } from "@/core/audit/chain";
 import { logger } from "@/lib/logger";
 
@@ -40,7 +41,7 @@ export async function GET(
     return NextResponse.json({ error: "Workspace is inactive." }, { status: 403 });
   }
 
-  // Always enforce live membership even when a signed download token is supplied
+  // Always enforce live membership & block portal_client even when a signed token is supplied
   const globalRole = String((session.user as { role?: string }).role ?? "user");
   if (globalRole !== "platform_admin") {
     const [m] = await db
@@ -48,7 +49,24 @@ export async function GET(
       .from(member)
       .where(and(eq(member.organizationId, tenantId), eq(member.userId, session.user.id)))
       .limit(1);
-    if (!m) return NextResponse.json({ error: "Access denied." }, { status: 403 });
+    if (!m || m.role === "portal_client") {
+      return NextResponse.json({ error: "Access denied." }, { status: 403 });
+    }
+  }
+
+  const rl = await checkRateLimit({
+    bucketKey: `attachments:get:${tenantId}:${session.user.id}`,
+    limit: 120,
+    windowMs: 60_000,
+  });
+  if (!rl.allowed) {
+    return NextResponse.json({ error: "Too many download requests. Please wait a minute." }, { status: 429 });
+  }
+
+  // Fail closed: require a valid, user-bound HMAC download token
+  const token = request.nextUrl.searchParams.get("token");
+  if (!token || !verifyDownloadToken(id, tenantId, token, session.user.id)) {
+    return NextResponse.json({ error: "Valid signed download token required." }, { status: 403 });
   }
 
   const [att] = await db
@@ -58,11 +76,6 @@ export async function GET(
     .limit(1);
   if (!att) {
     return NextResponse.json({ error: "Attachment not found." }, { status: 404 });
-  }
-
-  const token = request.nextUrl.searchParams.get("token");
-  if (token && !verifyDownloadToken(att.id, tenantId, token, session.user.id)) {
-    return NextResponse.json({ error: "Download link expired or invalid." }, { status: 403 });
   }
 
   const storage = getStorageAdapter();
@@ -116,8 +129,19 @@ export async function DELETE(
       .from(member)
       .where(and(eq(member.organizationId, tenantId), eq(member.userId, session.user.id)))
       .limit(1);
-    if (!m) return NextResponse.json({ error: "Access denied." }, { status: 403 });
+    if (!m || m.role === "portal_client") {
+      return NextResponse.json({ error: "Access denied." }, { status: 403 });
+    }
     role = m.role;
+  }
+
+  const rl = await checkRateLimit({
+    bucketKey: `attachments:del:${tenantId}:${session.user.id}`,
+    limit: 60,
+    windowMs: 60_000,
+  });
+  if (!rl.allowed) {
+    return NextResponse.json({ error: "Too many delete requests. Please wait a minute." }, { status: 429 });
   }
 
   const [att] = await db

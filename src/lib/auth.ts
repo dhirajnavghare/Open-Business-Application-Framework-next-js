@@ -47,7 +47,7 @@ export const auth = betterAuth({
     // Disable unauthenticated public self-registration so attackers cannot flood Argon2id signups.
     // Users are provisioned exclusively by Platform Admins or Tenant Owners.
     disableSignUp: true,
-    minPasswordLength: 8,
+    minPasswordLength: 12,
     maxPasswordLength: 128,
     password: {
       hash: async (password: string) => getActiveCryptoProvider().argon2idHash(password),
@@ -71,6 +71,12 @@ export const auth = betterAuth({
     database: {
       generateId: () => nodeCrypto.randomUUID(),
     },
+    ipAddress: {
+      ipAddressHeaders:
+        process.env.TRUST_PROXY_HEADERS === "true" || process.env.TRUST_PROXY_HEADERS === "1"
+          ? ["x-real-ip"]
+          : [],
+    },
     useSecureCookies,
     defaultCookieAttributes: {
       httpOnly: true,
@@ -80,6 +86,7 @@ export const auth = betterAuth({
   plugins: [
     organization({
       allowUserToCreateOrganization: false,
+      disableOrganizationDeletion: true,
     }),
     admin({
       defaultRole: "user",
