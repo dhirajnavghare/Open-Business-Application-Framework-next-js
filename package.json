@@ -11,9 +11,10 @@
   },
   "scripts": {
     "dev": "next dev --turbopack",
-    "build": "pnpm sw:build && next build",
+    "build": "pnpm sw:build && pnpm db:embed && next build",
     "build:standalone": "NEXT_OUTPUT_MODE=standalone pnpm build",
     "sw:build": "tsx scripts/build-sw.ts",
+    "db:embed": "tsx scripts/embed-migrations.ts",
     "start": "next start",
     "typecheck": "next typegen && tsc --noEmit",
     "lint": "eslint .",

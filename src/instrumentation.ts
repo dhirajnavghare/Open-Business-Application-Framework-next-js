@@ -23,7 +23,7 @@ export async function register() {
     try {
       const mig = await runAutoMigrations();
       if (mig.ran) {
-        logger.info("OBAF database migrations verified/applied automatically on startup");
+        logger.info({ source: mig.source }, "OBAF database migrations verified/applied automatically on startup");
       } else {
         logger.info({ reason: mig.skippedReason }, "OBAF auto-migration skipped");
       }
