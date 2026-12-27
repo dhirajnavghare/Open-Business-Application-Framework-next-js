@@ -10,10 +10,21 @@ const envSchema = z.object({
   DEPLOYMENT_MODE: z.enum(["multi_tenant", "single_tenant"]).default("multi_tenant"),
   LOCKED_TENANT_ID: z.string().optional().default(""),
   NEXT_OUTPUT_MODE: z.string().optional().default(""),
-  DATABASE_URL: z
-    .string()
-    .min(1)
-    .default("mysql://obaf:obaf_dev_password@127.0.0.1:3306/obaf_db"),
+  MYSQL_HOST: z.string().optional().default(""),
+  MYSQL_PORT: z.preprocess(
+    (v) => (v === "" || v === undefined ? undefined : v),
+    z.coerce.number().int().min(1).max(65535).default(3306),
+  ),
+  MYSQL_USER: z.string().optional().default(""),
+  MYSQL_PASSWORD: z.string().optional().default(""),
+  MYSQL_DATABASE: z.string().optional().default(""),
+  MYSQL_ALLOW_PUBLIC_KEY_RETRIEVAL: z
+    .enum(["true", "false", "1", "0", ""])
+    .optional()
+    .default("false")
+    .transform((v) => v === "true" || v === "1"),
+  // Optional legacy fallback URI (used only when MYSQL_* variables are unset)
+  DATABASE_URL: z.string().optional().default(""),
   DB_POOL_MAX: z.coerce.number().int().min(1).max(100).default(5),
   DB_SSL: z
     .enum(["true", "false", "1", "0", ""])
@@ -80,9 +91,17 @@ export function getEnv(): ObafEnv {
       "DEPLOYMENT_MODE=single_tenant requires LOCKED_TENANT_ID to be configured.",
     );
   }
-  // Fail closed in production when DATABASE_URL is omitted (never fall back to dev credentials)
-  if (parsed.data.NODE_ENV === "production" && !process.env.DATABASE_URL?.trim()) {
-    throw new Error("DATABASE_URL is mandatory in production mode.");
+  // Fail closed in production when neither MYSQL_* fields nor DATABASE_URL are configured
+  const hasMysqlFields = Boolean(
+    process.env.MYSQL_HOST?.trim() &&
+      process.env.MYSQL_USER?.trim() &&
+      process.env.MYSQL_DATABASE?.trim() &&
+      process.env.MYSQL_PASSWORD,
+  );
+  if (parsed.data.NODE_ENV === "production" && !hasMysqlFields && !process.env.DATABASE_URL?.trim()) {
+    throw new Error(
+      "Set MYSQL_HOST, MYSQL_PORT, MYSQL_USER, MYSQL_PASSWORD, and MYSQL_DATABASE in production mode.",
+    );
   }
   cachedEnv = parsed.data;
   return parsed.data;

@@ -26,7 +26,7 @@ export default async function PlatformAdminLayout({
               </div>
               <div className="min-w-0">
                 <div className="truncate text-sm font-semibold leading-tight">OBAF Platform Admin</div>
-                <div className="hidden text-[10px] text-slate-400 sm:block">Multi-Tenant Control Plane</div>
+                <div className="hidden text-[10px] text-slate-400 sm:block">Open Business Application Framework</div>
               </div>
             </Link>
             <nav className="hidden items-center gap-1 md:flex" aria-label="Platform Admin navigation">

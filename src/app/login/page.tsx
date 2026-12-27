@@ -59,7 +59,7 @@ function LoginForm() {
           </div>
           <div>
             <CardTitle className="text-xl">Sign in to OBAF</CardTitle>
-            <CardDescription>Enter the email and password given to you</CardDescription>
+            <CardDescription>Open Business Application Framework</CardDescription>
           </div>
         </div>
       </CardHeader>

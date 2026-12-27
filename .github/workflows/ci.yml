@@ -18,10 +18,10 @@ jobs:
         include:
           - db_name: mysql-8.4
             image: mysql:8.4
-            url_suffix: "?allowPublicKeyRetrieval=true"
+            allow_public_key_retrieval: "true"
           - db_name: mariadb-10.11
             image: mariadb:10.11
-            url_suffix: ""
+            allow_public_key_retrieval: "false"
     services:
       db:
         image: ${{ matrix.image }}
@@ -39,7 +39,12 @@ jobs:
         options: --health-cmd="mysqladmin ping -h localhost -pobaf_root_ci || exit 1" --health-interval=10s --health-timeout=5s --health-retries=10
 
     env:
-      DATABASE_URL: mysql://obaf:obaf_ci_password@127.0.0.1:3306/obaf_db${{ matrix.url_suffix }}
+      MYSQL_HOST: 127.0.0.1
+      MYSQL_PORT: "3306"
+      MYSQL_USER: obaf
+      MYSQL_PASSWORD: obaf_ci_password
+      MYSQL_DATABASE: obaf_db
+      MYSQL_ALLOW_PUBLIC_KEY_RETRIEVAL: ${{ matrix.allow_public_key_retrieval }}
       BETTER_AUTH_SECRET: ci-only-better-auth-secret-replace-in-production-32chars
       OBAF_MASTER_KEY_HEX: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
       CRON_SECRET: ci-only-cron-secret-32chars-minimum-value

@@ -12,6 +12,7 @@ import {
   verifyPlatformSignedPayload,
 } from "@/core/crypto";
 import { getStorageAdapter } from "@/core/storage";
+import { resolveDbConnectionConfig } from "@/db/config";
 
 describe("Completed Platform Features Unit Tests", () => {
   it("validates custom domain hostnames strictly", () => {
@@ -141,5 +142,56 @@ describe("Completed Platform Features Unit Tests", () => {
       else process.env.UPLOAD_DIR = prevDir;
       await fs.rm(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  it("resolves separate MYSQL_* env variables (incl. special password chars) and fails closed in production", () => {
+    const cfg = resolveDbConnectionConfig({
+      NODE_ENV: "production",
+      MYSQL_HOST: "db.hostinger.local",
+      MYSQL_PORT: "3307",
+      MYSQL_USER: "u123_obaf",
+      MYSQL_PASSWORD: "p@ss#w0rd/100%!?",
+      MYSQL_DATABASE: "u123_obaf_db",
+      MYSQL_ALLOW_PUBLIC_KEY_RETRIEVAL: "true",
+    });
+    expect(cfg).toEqual({
+      mode: "fields",
+      host: "db.hostinger.local",
+      port: 3307,
+      user: "u123_obaf",
+      password: "p@ss#w0rd/100%!?",
+      database: "u123_obaf_db",
+      allowPublicKeyRetrieval: true,
+    });
+
+    expect(() =>
+      resolveDbConnectionConfig({
+        NODE_ENV: "production",
+        MYSQL_HOST: "db.hostinger.local",
+      }),
+    ).toThrow(/MYSQL_USER/);
+
+    expect(() =>
+      resolveDbConnectionConfig({
+        NODE_ENV: "production",
+      }),
+    ).toThrow(/MYSQL_HOST/);
+
+    expect(() =>
+      resolveDbConnectionConfig({
+        NODE_ENV: "development",
+        MYSQL_HOST: "127.0.0.1",
+        MYSQL_PORT: "99999",
+        MYSQL_USER: "obaf",
+        MYSQL_PASSWORD: "pw",
+        MYSQL_DATABASE: "obaf_db",
+      }),
+    ).toThrow(/MYSQL_PORT/);
+
+    const fallback = resolveDbConnectionConfig({
+      NODE_ENV: "production",
+      DATABASE_URL: "mysql://user:pass@host:3306/db",
+    });
+    expect(fallback.mode).toBe("uri");
   });
 });

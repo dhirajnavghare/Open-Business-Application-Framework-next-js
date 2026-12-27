@@ -32,8 +32,8 @@ This launches:
 ```bash
 docker compose exec app node -e "fetch('http://127.0.0.1:3000/api/health').then(r=>r.text()).then(console.log)"
 # From host (or a one-off container with network access):
-DATABASE_URL="mysql://obaf:$MYSQL_PASSWORD@127.0.0.1:3306/obaf_db?allowPublicKeyRetrieval=true" pnpm db:migrate
-DATABASE_URL="mysql://obaf:$MYSQL_PASSWORD@127.0.0.1:3306/obaf_db?allowPublicKeyRetrieval=true" pnpm db:seed
+MYSQL_HOST=127.0.0.1 MYSQL_PORT=3306 MYSQL_USER=obaf MYSQL_PASSWORD="$MYSQL_PASSWORD" MYSQL_DATABASE=obaf_db MYSQL_ALLOW_PUBLIC_KEY_RETRIEVAL=true pnpm db:migrate
+MYSQL_HOST=127.0.0.1 MYSQL_PORT=3306 MYSQL_USER=obaf MYSQL_PASSWORD="$MYSQL_PASSWORD" MYSQL_DATABASE=obaf_db MYSQL_ALLOW_PUBLIC_KEY_RETRIEVAL=true pnpm db:seed
 ```
 
 ## 5. Automated Backups & Cron

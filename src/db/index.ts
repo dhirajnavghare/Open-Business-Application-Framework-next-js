@@ -1,6 +1,7 @@
 import mysql from "mysql2/promise";
 import { drizzle } from "drizzle-orm/mysql2";
 import * as schema from "./schema";
+import { resolveDbConnectionConfig } from "./config";
 
 type GlobalWithDb = typeof globalThis & {
   __obafPool?: mysql.Pool;
@@ -8,12 +9,7 @@ type GlobalWithDb = typeof globalThis & {
 };
 
 function createPool(): mysql.Pool {
-  const uri = process.env.DATABASE_URL?.trim();
-  if (!uri && process.env.NODE_ENV === "production") {
-    throw new Error("DATABASE_URL must be configured in production.");
-  }
-  const connectionUri =
-    uri || "mysql://obaf:obaf_dev_password@127.0.0.1:3306/obaf_db";
+  const cfg = resolveDbConnectionConfig(process.env);
   // Keep DB_POOL_MAX=5 by default to stay inside Hostinger Shared/Cloud Web Hosting thread limits.
   const connectionLimit = Math.max(1, Math.min(100, Number(process.env.DB_POOL_MAX ?? 5)));
   const useSsl = process.env.DB_SSL === "true" || process.env.DB_SSL === "1";
@@ -21,8 +17,7 @@ function createPool(): mysql.Pool {
     process.env.DB_SSL_REJECT_UNAUTHORIZED !== "false" &&
     process.env.DB_SSL_REJECT_UNAUTHORIZED !== "0";
 
-  return mysql.createPool({
-    uri: connectionUri,
+  const common = {
     connectionLimit,
     waitForConnections: true,
     queueLimit: 50,
@@ -31,7 +26,21 @@ function createPool(): mysql.Pool {
     enableKeepAlive: true,
     keepAliveInitialDelay: 10_000,
     decimalNumbers: false,
+    ...(cfg.allowPublicKeyRetrieval ? { allowPublicKeyRetrieval: true } : {}),
     ...(useSsl ? { ssl: { rejectUnauthorized } } : {}),
+  };
+
+  if (cfg.mode === "uri") {
+    return mysql.createPool({ uri: cfg.uri, ...common });
+  }
+
+  return mysql.createPool({
+    host: cfg.host,
+    port: cfg.port,
+    user: cfg.user,
+    password: cfg.password,
+    database: cfg.database,
+    ...common,
   });
 }
 

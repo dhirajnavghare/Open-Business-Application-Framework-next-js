@@ -78,8 +78,11 @@ export default function HomePage() {
             <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-teal-700 text-sm font-bold text-white shadow-xs">
               OB
             </div>
-            <div>
-              <div className="text-sm font-bold tracking-tight text-slate-900">OBAF</div>
+            <div className="min-w-0">
+              <div className="truncate text-sm font-bold tracking-tight text-slate-900">
+                <span className="sm:hidden">OBAF</span>
+                <span className="hidden sm:inline">Open Business Application Framework (OBAF)</span>
+              </div>
               <div className="text-[11px] text-slate-600">Business Workspace Platform</div>
             </div>
           </Link>

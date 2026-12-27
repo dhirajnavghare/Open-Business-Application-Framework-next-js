@@ -25,7 +25,11 @@ DEPLOYMENT_MODE=multi_tenant
 
 APP_URL=https://app.yourdomain.com
 BETTER_AUTH_URL=https://app.yourdomain.com
-DATABASE_URL=mysql://<db_user>:<db_pass>@localhost:3306/<db_name>
+MYSQL_HOST=localhost
+MYSQL_PORT=3306
+MYSQL_USER=<db_user>
+MYSQL_PASSWORD=<db_pass>
+MYSQL_DATABASE=<db_name>
 DB_POOL_MAX=5
 
 BETTER_AUTH_SECRET=<64-hex-chars>
