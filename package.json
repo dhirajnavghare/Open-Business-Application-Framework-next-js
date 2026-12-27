@@ -11,9 +11,9 @@
   },
   "scripts": {
     "dev": "next dev --turbopack",
-    "build:sw": "tsx scripts/build-sw.ts",
-    "build": "pnpm build:sw && next build",
+    "build": "pnpm sw:build && next build",
     "build:standalone": "NEXT_OUTPUT_MODE=standalone pnpm build",
+    "sw:build": "tsx scripts/build-sw.ts",
     "start": "next start",
     "typecheck": "next typegen && tsc --noEmit",
     "lint": "eslint .",
