@@ -1,0 +1,36 @@
+# OBAF Reverse Proxy — Caddy (Go 1.26+ / Post-Quantum Hybrid TLS 1.3)
+# Negotiates X25519MLKEM768 (RFC 10024) automatically with TLS 1.3 clients.
+{
+	email {$OBAF_ACME_EMAIL:ops@example.com}
+	servers {
+		protocols h1 h2 h3
+	}
+}
+
+{$OBAF_DOMAIN:localhost} {
+	encode zstd gzip
+
+	tls {
+		protocols tls1.3
+		curves x25519mlkem768 x25519 secp256r1
+	}
+
+	header {
+		Strict-Transport-Security "max-age=63072000; includeSubDomains; preload"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+
+	reverse_proxy app:3000 {
+		header_up X-Forwarded-Proto {scheme}
+		header_up X-Forwarded-Host {host}
+		header_up X-Real-IP {remote_host}
+	}
+
+	log {
+		output stdout
+		format json
+	}
+}

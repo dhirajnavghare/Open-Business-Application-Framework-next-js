@@ -1,0 +1,105 @@
+services:
+  mysql:
+    image: mysql:8.4
+    container_name: obaf-mysql
+    restart: unless-stopped
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+      - --default-time-zone=+00:00
+      - --innodb-buffer-pool-size=256M
+      - --max-connections=100
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-obaf_root_dev}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-obaf_db}
+      MYSQL_USER: ${MYSQL_USER:-obaf}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-obaf_dev_password}
+    ports:
+      - "3306:3306"
+    volumes:
+      - mysql_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "root", "-p${MYSQL_ROOT_PASSWORD:-obaf_root_dev}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  mariadb:
+    image: mariadb:10.11
+    container_name: obaf-mariadb
+    profiles: ["mariadb-test"]
+    restart: unless-stopped
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+      - --default-time-zone=+00:00
+    environment:
+      MARIADB_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-obaf_root_dev}
+      MARIADB_DATABASE: ${MYSQL_DATABASE:-obaf_db}
+      MARIADB_USER: ${MYSQL_USER:-obaf}
+      MARIADB_PASSWORD: ${MYSQL_PASSWORD:-obaf_dev_password}
+    ports:
+      - "3307:3306"
+    volumes:
+      - mariadb_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: obaf/platform:latest
+    container_name: obaf-app
+    profiles: ["prod"]
+    restart: unless-stopped
+    depends_on:
+      mysql:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      DEPLOYMENT_MODE: ${DEPLOYMENT_MODE:-multi_tenant}
+      LOCKED_TENANT_ID: ${LOCKED_TENANT_ID:-}
+      APP_URL: ${APP_URL:-https://app.example.com}
+      BETTER_AUTH_URL: ${BETTER_AUTH_URL:-https://app.example.com}
+      BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:?BETTER_AUTH_SECRET is required}
+      OBAF_MASTER_KEY_HEX: ${OBAF_MASTER_KEY_HEX:?OBAF_MASTER_KEY_HEX is required}
+      CRON_SECRET: ${CRON_SECRET:?CRON_SECRET is required}
+      DATABASE_URL: mysql://${MYSQL_USER:-obaf}:${MYSQL_PASSWORD:-obaf_dev_password}@mysql:3306/${MYSQL_DATABASE:-obaf_db}
+      DB_POOL_MAX: ${DB_POOL_MAX:-15}
+      CRYPTO_PROVIDER: ${CRYPTO_PROVIDER:-auto}
+      CRYPTO_REQUIRE_NATIVE: ${CRYPTO_REQUIRE_NATIVE:-false}
+      STORAGE_DRIVER: ${STORAGE_DRIVER:-local}
+      UPLOAD_DIR: /app/storage/uploads
+    volumes:
+      - uploads_data:/app/storage/uploads
+    ports:
+      - "127.0.0.1:3000:3000"
+
+  caddy:
+    image: caddy:2.11-alpine
+    container_name: obaf-caddy
+    profiles: ["prod"]
+    restart: unless-stopped
+    depends_on:
+      - app
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      OBAF_DOMAIN: ${OBAF_DOMAIN:-app.example.com}
+    volumes:
+      - ./docker/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  mysql_data:
+  mariadb_data:
+  uploads_data:
+  caddy_data:
+  caddy_config:

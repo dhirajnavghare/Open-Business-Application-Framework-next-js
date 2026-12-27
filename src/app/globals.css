@@ -1,0 +1,72 @@
+@import "tailwindcss";
+
+:root {
+  --obaf-primary: #0f766e;
+  --obaf-primary-foreground: #f8fafc;
+  --obaf-accent: #d97706;
+  --obaf-accent-foreground: #0f172a;
+  --background: #f8fafc;
+  --foreground: #0f172a;
+  --card: #ffffff;
+  --card-foreground: #0f172a;
+  --muted: #f1f5f9;
+  --muted-foreground: #475569;
+  --border: #e2e8f0;
+  --destructive: #dc2626;
+  --destructive-foreground: #fef2f2;
+  --radius: 0.625rem;
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-border: var(--border);
+  --color-primary: var(--obaf-primary);
+  --color-primary-foreground: var(--obaf-primary-foreground);
+  --color-accent: var(--obaf-accent);
+  --color-accent-foreground: var(--obaf-accent-foreground);
+  --color-destructive: var(--destructive);
+  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", "Noto Sans", "Noto Sans Devanagari", sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+html,
+body {
+  background-color: var(--background);
+  color: var(--foreground);
+  font-feature-settings: "tnum" on, "lnum" on;
+}
+
+/* Native @media print rules for A4, A5 bilingual Patti, 3-copy LR, and 80mm thermal receipts */
+@media print {
+  .no-print {
+    display: none !important;
+  }
+  body {
+    background: #ffffff !important;
+    color: #000000 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+  .print-sheet {
+    box-shadow: none !important;
+    border: none !important;
+    margin: 0 !important;
+    max-width: none !important;
+  }
+  .print-thermal-80mm {
+    width: 72mm !important;
+    font-size: 10px !important;
+    line-height: 1.25 !important;
+  }
+  .print-page-break {
+    page-break-after: always;
+    break-after: page;
+  }
+}

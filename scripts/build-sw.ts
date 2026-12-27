@@ -1,0 +1,31 @@
+import { build } from "esbuild";
+import path from "node:path";
+import fs from "node:fs";
+
+async function main() {
+  const entry = path.resolve(process.cwd(), "src/sw/service-worker.ts");
+  const outdir = path.resolve(process.cwd(), "public");
+  if (!fs.existsSync(entry)) {
+    console.log("[build:sw] No service worker source found; skipping.");
+    return;
+  }
+  fs.mkdirSync(outdir, { recursive: true });
+  await build({
+    entryPoints: [entry],
+    bundle: true,
+    minify: process.env.NODE_ENV === "production",
+    sourcemap: process.env.NODE_ENV !== "production",
+    format: "iife",
+    target: ["es2022"],
+    outfile: path.join(outdir, "sw.js"),
+    define: {
+      "process.env.NODE_ENV": JSON.stringify(process.env.NODE_ENV ?? "production"),
+    },
+  });
+  console.log("[build:sw] Built public/sw.js");
+}
+
+main().catch((err) => {
+  console.error("[build:sw] Failed:", err);
+  process.exit(1);
+});

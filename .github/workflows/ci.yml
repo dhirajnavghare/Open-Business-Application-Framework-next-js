@@ -1,0 +1,95 @@
+name: OBAF CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - db_name: mysql-8.4
+            image: mysql:8.4
+            env_root: MYSQL_ROOT_PASSWORD
+            env_db: MYSQL_DATABASE
+            env_user: MYSQL_USER
+            env_pass: MYSQL_PASSWORD
+            url_suffix: "?allowPublicKeyRetrieval=true"
+          - db_name: mariadb-10.11
+            image: mariadb:10.11
+            env_root: MARIADB_ROOT_PASSWORD
+            env_db: MARIADB_DATABASE
+            env_user: MARIADB_USER
+            env_pass: MARIADB_PASSWORD
+            url_suffix: ""
+    services:
+      db:
+        image: ${{ matrix.image }}
+        env:
+          MYSQL_ROOT_PASSWORD: obaf_root_ci
+          MYSQL_DATABASE: obaf_db
+          MYSQL_USER: obaf
+          MYSQL_PASSWORD: obaf_ci_password
+          MARIADB_ROOT_PASSWORD: obaf_root_ci
+          MARIADB_DATABASE: obaf_db
+          MARIADB_USER: obaf
+          MARIADB_PASSWORD: obaf_ci_password
+        ports:
+          - 3306:3306
+        options: --health-cmd="mysqladmin ping -h localhost -pobaf_root_ci || exit 1" --health-interval=10s --health-timeout=5s --health-retries=10
+
+    env:
+      DATABASE_URL: mysql://obaf:obaf_ci_password@127.0.0.1:3306/obaf_db${{ matrix.url_suffix }}
+      BETTER_AUTH_SECRET: ci-only-better-auth-secret-replace-in-production-32chars
+      OBAF_MASTER_KEY_HEX: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+      CRON_SECRET: ci-only-cron-secret-32chars-minimum-value
+
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile=false
+      - run: pnpm typecheck
+      - run: pnpm lint
+      - run: pnpm db:migrate
+      - run: pnpm db:seed
+      - run: pnpm test:unit
+      - run: pnpm test:integration
+      - run: pnpm build
+      - run: NEXT_OUTPUT_MODE=standalone pnpm build
+
+  security:
+    runs-on: ubuntu-latest
+    permissions:
+      security-events: write
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: github/codeql-action/init@v3
+        with:
+          languages: javascript-typescript
+      - uses: github/codeql-action/analyze@v3
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - uses: aquasecurity/trivy-action@0.28.0
+        with:
+          scan-type: fs
+          scanners: vuln,misconfig
+          severity: CRITICAL,HIGH
+          exit-code: "0"
+      - uses: anchore/sbom-action@v0
+        with:
+          format: cyclonedx-json
+          output-file: obaf-sbom.cdx.json

@@ -1,0 +1,49 @@
+# Open Business Application Framework (OBAF) — CODEOWNERS
+# https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners
+#
+# Last matching pattern takes precedence. All paths default to @dhirajnavghare
+# and can be delegated to specialized teams as contributors join.
+
+# Default owner for everything in the repository
+*                                           @dhirajnavghare
+
+# Post-quantum cryptography, audit chain, and OWASP security guards
+/src/core/crypto/                           @dhirajnavghare
+/src/core/audit/                            @dhirajnavghare
+/src/core/security/                         @dhirajnavghare
+/src/proxy.ts                               @dhirajnavghare
+/src/instrumentation.ts                     @dhirajnavghare
+/src/lib/auth.ts                            @dhirajnavghare
+/src/lib/env.ts                             @dhirajnavghare
+/CRYPTOGRAPHY.md                            @dhirajnavghare
+/SECURITY.md                                @dhirajnavghare
+
+# Database schema, migrations, and seed scripts (MariaDB 10.11+ & MySQL 8.4)
+/src/db/                                    @dhirajnavghare
+/drizzle/                                   @dhirajnavghare
+/drizzle.config.ts                          @dhirajnavghare
+
+# Core platform engine, hooks, PDF renderer, and storage adapters
+/src/core/                                  @dhirajnavghare
+/assets/fonts/                              @dhirajnavghare
+
+# Toggleable vertical business modules
+/src/modules/                               @dhirajnavghare
+
+# App Router pages, API endpoints, and service worker
+/src/app/                                   @dhirajnavghare
+/src/sw/                                    @dhirajnavghare
+
+# Deployment, Docker, PQC TLS reverse proxies, and CI/CD workflows
+/.github/                                   @dhirajnavghare
+/docker/                                    @dhirajnavghare
+/Dockerfile                                 @dhirajnavghare
+/docker-compose.yml                         @dhirajnavghare
+/scripts/                                   @dhirajnavghare
+/DEPLOY_HOSTINGER_WEB.md                    @dhirajnavghare
+/DEPLOY_VPS.md                              @dhirajnavghare
+
+# Documentation & ADRs
+/docs/                                      @dhirajnavghare
+/ARCHITECTURE.md                            @dhirajnavghare
+/CONTRIBUTING.md                            @dhirajnavghare

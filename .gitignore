@@ -1,0 +1,31 @@
+# Dependencies
+/node_modules
+/.pnp
+.pnp.*
+
+# Next.js
+/.next/
+/out/
+/build/
+next-env.d.ts
+
+# Runtime storage & secrets
+/storage/uploads/*
+!/storage/uploads/.gitkeep
+.env
+.env.local
+.env.*.local
+*.pem
+*.key
+
+# Testing
+/coverage/
+/playwright-report/
+/test-results/
+/playwright/.auth/
+
+# Misc
+.DS_Store
+*.tsbuildinfo
+/public/sw.js
+/public/sw.js.map
