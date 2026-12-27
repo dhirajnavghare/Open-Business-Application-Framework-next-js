@@ -1,12 +1,17 @@
 export async function register() {
   if (process.env.NEXT_RUNTIME === "nodejs") {
-    const [{ ensureBootSelfTest }, { runAutoMigrations }, { logger }] = await Promise.all([
-      import("@/core/crypto/selftest"),
-      import("@/db/auto-migrate"),
-      import("@/lib/logger"),
-    ]);
+    const [{ ensureBootSelfTest }, { runAutoMigrations }, { runAutoBootstrap }, { logger }] =
+      await Promise.all([
+        import("@/core/crypto/selftest"),
+        import("@/db/auto-migrate"),
+        import("@/db/auto-bootstrap"),
+        import("@/lib/logger"),
+      ]);
+
+    let cryptoProvider = "unknown";
     try {
       const report = await ensureBootSelfTest();
+      cryptoProvider = report.provider;
       logger.info(
         {
           provider: report.provider,
@@ -29,6 +34,26 @@ export async function register() {
       }
     } catch (err) {
       logger.fatal({ err }, "OBAF automatic database migration FAILED");
+      throw err;
+    }
+
+    try {
+      const boot = await runAutoBootstrap(cryptoProvider);
+      if (boot.ran) {
+        logger.info(
+          {
+            presetsUpserted: boot.presetsUpserted,
+            adminCreated: boot.adminCreated,
+            adminEmail: boot.adminEmail,
+            adminSkippedReason: boot.adminSkippedReason,
+          },
+          "OBAF startup bootstrap completed",
+        );
+      } else {
+        logger.info({ reason: boot.skippedReason }, "OBAF startup bootstrap skipped");
+      }
+    } catch (err) {
+      logger.fatal({ err }, "OBAF startup bootstrap FAILED");
       throw err;
     }
   }
