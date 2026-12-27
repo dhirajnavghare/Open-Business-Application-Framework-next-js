@@ -26,9 +26,10 @@ function postPinnedJson(params: {
   return new Promise((resolve, reject) => {
     const isHttps = params.url.protocol === "https:";
     const mod = isHttps ? https : http;
+    const cleanHostname = params.url.hostname.replace(/^\[|\]$/g, "");
     const req = mod.request(
       {
-        hostname: params.url.hostname,
+        hostname: cleanHostname,
         port: params.url.port || (isHttps ? 443 : 80),
         path: `${params.url.pathname}${params.url.search}`,
         method: "POST",
@@ -38,9 +39,13 @@ function postPinnedJson(params: {
           "Content-Length": Buffer.byteLength(params.body, "utf8"),
         },
         timeout: params.timeoutMs,
-        servername: isHttps ? params.url.hostname.replace(/^\[|\]$/g, "") : undefined,
-        lookup: (_host, _opts, cb) => {
-          cb(null, params.pinnedAddress, params.pinnedFamily);
+        servername: isHttps ? cleanHostname : undefined,
+        lookup: (_host, opts, cb) => {
+          if (opts && typeof opts === "object" && "all" in opts && opts.all) {
+            cb(null, [{ address: params.pinnedAddress, family: params.pinnedFamily }]);
+          } else {
+            cb(null, params.pinnedAddress, params.pinnedFamily);
+          }
         },
       },
       (res) => {
@@ -112,12 +117,29 @@ export async function dispatchTenantWebhooks(params: {
       continue;
     }
 
-    const secret = await decryptFieldForTenant(hook.secretEncrypted, {
-      tenantId: params.tenantId,
-      tableName: "core_webhooks",
-      recordId: hook.id,
-      columnName: "secret_encrypted",
-    });
+    let secret: string | null = null;
+    try {
+      secret = await decryptFieldForTenant(hook.secretEncrypted, {
+        tenantId: params.tenantId,
+        tableName: "core_webhooks",
+        recordId: hook.id,
+        columnName: "secret_encrypted",
+      });
+    } catch (err) {
+      failed++;
+      await db.insert(coreWebhookDeliveries).values({
+        id: nodeCrypto.randomUUID(),
+        tenantId: params.tenantId,
+        webhookId: hook.id,
+        eventType: params.eventType,
+        payloadJson: params.payload,
+        signatureHeader: "error-decrypt-secret",
+        statusCode: null,
+        status: "FAILED",
+        error: err instanceof Error ? err.message.slice(0, 380) : "Webhook secret decryption error",
+      });
+      continue;
+    }
 
     // Fail closed if webhook secret is missing/empty — never sign with empty HMAC key
     if (!secret) {

@@ -5,13 +5,22 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
   Boxes,
+  CalendarDays,
+  Droplets,
+  Factory,
   Globe,
+  Hammer,
+  Handshake,
   LayoutDashboard,
   LayoutGrid,
   LogOut,
   MessageCircleMore,
   ReceiptIndianRupee,
+  Scale,
+  ShieldAlert,
   ShieldCheck,
+  Stethoscope,
+  Sun,
   Truck,
   Building2,
   Menu,
@@ -33,6 +42,15 @@ const ICON_MAP: Record<string, React.ComponentType<{ className?: string }>> = {
   Truck,
   MessageCircleMore,
   Globe,
+  Handshake,
+  ShieldAlert,
+  Hammer,
+  Stethoscope,
+  CalendarDays,
+  Droplets,
+  Sun,
+  Factory,
+  Scale,
 };
 
 const FRIENDLY_ROLES: Record<string, string> = {
@@ -71,6 +89,7 @@ export function WorkspaceShell({
 
   useEffect(() => {
     if (!mobileOpen) return;
+    const prevFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
     const onKey = (e: KeyboardEvent) => {
@@ -80,6 +99,7 @@ export function WorkspaceShell({
     return () => {
       document.body.style.overflow = prevOverflow;
       window.removeEventListener("keydown", onKey);
+      prevFocused?.focus();
     };
   }, [mobileOpen]);
 
@@ -260,7 +280,7 @@ export function WorkspaceShell({
           } as React.CSSProperties
         }
       >
-        <aside className="hidden w-64 shrink-0 lg:block">{sidebarContent}</aside>
+        <aside className="no-print hidden w-64 shrink-0 lg:block">{sidebarContent}</aside>
 
         {mobileOpen && (
           <div

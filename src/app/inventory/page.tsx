@@ -11,6 +11,7 @@ export default async function InventoryPage() {
   return (
     <InventoryWorkspace
       expiryAlertDays={cfg.expiryAlertDays}
+      enableHamaliRentLogs={cfg.enableHamaliRentLogs}
       serverNowMs={new Date().getTime()}
       godowns={data.godowns}
       batches={data.batches}

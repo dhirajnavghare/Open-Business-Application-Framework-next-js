@@ -169,7 +169,7 @@ export function RecoveryWorkspace({ defaultLanguage, overdue, outbox }: Recovery
             <CardTitle>Pending Payments</CardTitle>
             <CardDescription>Click a button on the right to prepare a polite WhatsApp message.</CardDescription>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <SearchInput value={search} onChange={setSearch} placeholder="Search bill or party..." label="Search pending payments" className="sm:w-64" />
             {bucketFilter !== "ALL" && (
               <Button size="sm" variant="ghost" onClick={() => setBucketFilter("ALL")}>Show all</Button>

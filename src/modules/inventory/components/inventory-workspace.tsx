@@ -29,6 +29,7 @@ import { formatDateShort } from "@/lib/utils";
 
 type InventoryProps = {
   expiryAlertDays: number;
+  enableHamaliRentLogs?: boolean;
   serverNowMs: number;
   godowns: Array<{ id: string; code: string; name: string; city: string | null; capacityPallets: number }>;
   batches: Array<{
@@ -60,6 +61,7 @@ type InventoryProps = {
 
 export function InventoryWorkspace({
   expiryAlertDays,
+  enableHamaliRentLogs = true,
   serverNowMs,
   godowns,
   batches,
@@ -126,7 +128,7 @@ export function InventoryWorkspace({
     a.href = url;
     a.download = "obaf-sample-catalog.csv";
     a.click();
-    URL.revokeObjectURL(url);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
   const handleGrn = async (e: React.FormEvent) => {
@@ -200,7 +202,11 @@ export function InventoryWorkspace({
     setBusy(true);
     try {
       const res = await importCatalogCsvAction(csvText);
-      toast.success(`Added ${res.imported} item(s) to your catalog.`);
+      if (res.skipped > 0) {
+        toast.warning(`Added ${res.imported} item(s). Skipped ${res.skipped} invalid row(s)${res.errors[0] ? `: ${res.errors[0]}` : "."}`);
+      } else {
+        toast.success(`Added ${res.imported} item(s) to your catalog.`);
+      }
       setCsvText("");
       router.refresh();
     } catch (err) {
@@ -227,7 +233,7 @@ export function InventoryWorkspace({
             { key: "stock", label: "Batches", badge: batches.length },
             { key: "grn", label: "GRN Inward", icon: ArrowDownToLine },
             { key: "movements", label: "History", badge: movements.length },
-            { key: "hamali", label: "Hamali", icon: Hammer },
+            ...(enableHamaliRentLogs ? [{ key: "hamali" as const, label: "Hamali", icon: Hammer }] : []),
             { key: "godowns", label: "Godowns", icon: Warehouse, badge: godowns.length },
             { key: "import", label: "CSV Import", icon: Upload },
           ]}
@@ -247,13 +253,13 @@ export function InventoryWorkspace({
             className="w-full text-left cursor-pointer"
           >
             <CardHeader className="pb-4">
-              <CardDescription>Expiring within {expiryAlertDays} days</CardDescription>
-              <CardTitle className="flex items-center gap-2 text-2xl text-amber-800">
+              <div className="text-sm text-slate-600">Expiring within {expiryAlertDays} days</div>
+              <div className="flex items-center gap-2 text-2xl font-semibold tracking-tight text-amber-800">
                 {expiringCount > 0 && <AlertTriangle className="h-5 w-5" aria-hidden="true" />} {expiringCount}
                 <span className="ml-auto text-xs font-medium text-amber-900 underline-offset-2 hover:underline">
                   {expiryOnly ? "Show all" : "Filter"}
                 </span>
-              </CardTitle>
+              </div>
             </CardHeader>
           </button>
         </Card>

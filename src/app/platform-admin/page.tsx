@@ -7,6 +7,7 @@ import { INDUSTRY_PRESETS } from "@/core/config/presets";
 import { MODULE_MANIFESTS, type ModuleKey } from "@/core/config/modules";
 import { getCryptoInventory } from "@/core/crypto";
 import { requirePlatformAdmin } from "@/core/security/guard";
+import { PresetCatalogBrowser } from "@/components/admin/preset-catalog-browser";
 import { Badge, Card, CardContent, CardDescription, CardHeader, CardTitle, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/card";
 
 export default async function PlatformAdminPage() {
@@ -114,7 +115,7 @@ export default async function PlatformAdminPage() {
                       <div className="flex flex-wrap gap-1">
                         {mods.map((m) => (
                           <Badge key={m} variant="pqc">
-                            {m in MODULE_MANIFESTS ? MODULE_MANIFESTS[m as ModuleKey].shortName : m}
+                            {Object.hasOwn(MODULE_MANIFESTS, m) ? MODULE_MANIFESTS[m as ModuleKey].shortName : m}
                           </Badge>
                         ))}
                         {mods.length === 0 && <span className="text-xs text-slate-500">None</span>}
@@ -157,34 +158,18 @@ export default async function PlatformAdminPage() {
           <CardDescription>Apply any preset in 1 click inside the Provisioning Wizard.</CardDescription>
         </CardHeader>
         <CardContent>
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-            {INDUSTRY_PRESETS.map((p) => (
-              <Link
-                key={p.key}
-                href={`/platform-admin/tenants/new?preset=${encodeURIComponent(p.key)}`}
-                className="rounded-lg border border-slate-200 p-3.5 transition hover:border-teal-500 hover:bg-teal-50/30"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-sm font-semibold text-slate-900">{p.name}</span>
-                  <span
-                    className="h-3 w-3 rounded-full shrink-0"
-                    style={{ backgroundColor: p.primaryColor }}
-                  />
-                </div>
-                <p className="mt-1 text-xs text-slate-500 line-clamp-2">{p.description}</p>
-                <div className="mt-2.5 flex flex-wrap gap-1">
-                  {p.modules.map((m) => (
-                    <span
-                      key={m}
-                      className="rounded bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-700"
-                    >
-                      {m in MODULE_MANIFESTS ? MODULE_MANIFESTS[m as ModuleKey].shortName : m}
-                    </span>
-                  ))}
-                </div>
-              </Link>
-            ))}
-          </div>
+          <PresetCatalogBrowser
+            presets={INDUSTRY_PRESETS.map((p) => ({
+              key: p.key,
+              name: p.name,
+              category: p.category,
+              description: p.description,
+              primaryColor: p.primaryColor,
+              moduleLabels: p.modules.map((m) =>
+                Object.hasOwn(MODULE_MANIFESTS, m) ? MODULE_MANIFESTS[m as ModuleKey].shortName : m,
+              ),
+            }))}
+          />
         </CardContent>
       </Card>
     </div>

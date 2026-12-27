@@ -1,6 +1,22 @@
+import crypto from "node:crypto";
 import { build } from "esbuild";
 import path from "node:path";
 import fs from "node:fs";
+
+function buildPrecacheManifest(): Array<{ url: string; revision: string }> {
+  const versionHash = crypto
+    .createHash("sha256")
+    .update(fs.readFileSync(path.resolve(process.cwd(), "package.json"), "utf8"))
+    .digest("hex")
+    .slice(0, 12);
+
+  return [
+    { url: "/offline", revision: versionHash },
+    { url: "/manifest.webmanifest", revision: versionHash },
+    { url: "/icon", revision: versionHash },
+    { url: "/icon-512", revision: versionHash },
+  ];
+}
 
 async function main() {
   const entry = path.resolve(process.cwd(), "src/sw/service-worker.ts");
@@ -9,6 +25,7 @@ async function main() {
     console.log("[build:sw] No service worker source found; skipping.");
     return;
   }
+  const precacheManifest = buildPrecacheManifest();
   fs.mkdirSync(outdir, { recursive: true });
   await build({
     entryPoints: [entry],
@@ -20,9 +37,10 @@ async function main() {
     outfile: path.join(outdir, "sw.js"),
     define: {
       "process.env.NODE_ENV": JSON.stringify(process.env.NODE_ENV ?? "production"),
+      "self.__SW_MANIFEST": JSON.stringify(precacheManifest),
     },
   });
-  console.log("[build:sw] Built public/sw.js");
+  console.log(`[build:sw] Built public/sw.js with ${precacheManifest.length} precached entries`);
 }
 
 main().catch((err) => {

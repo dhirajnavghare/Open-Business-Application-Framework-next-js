@@ -176,19 +176,21 @@ export async function runAutoBootstrap(cryptoProviderName: string): Promise<Boot
       const id = nodeCrypto.randomUUID();
       const hash = await getActiveCryptoProvider().argon2idHash(rawPassword);
 
-      await lockedDb.insert(userTable).values({
-        id,
-        name: process.env.SEED_ADMIN_NAME?.trim() || "OBAF Platform Admin",
-        email: rawEmail,
-        emailVerified: true,
-        role: "platform_admin",
-      });
-      await lockedDb.insert(account).values({
-        id: nodeCrypto.randomUUID(),
-        accountId: id,
-        providerId: "credential",
-        userId: id,
-        password: hash,
+      await lockedDb.transaction(async (tx) => {
+        await tx.insert(userTable).values({
+          id,
+          name: process.env.SEED_ADMIN_NAME?.trim() || "OBAF Platform Admin",
+          email: rawEmail,
+          emailVerified: true,
+          role: "platform_admin",
+        });
+        await tx.insert(account).values({
+          id: nodeCrypto.randomUUID(),
+          accountId: id,
+          providerId: "credential",
+          userId: id,
+          password: hash,
+        });
       });
 
       return {
@@ -203,7 +205,10 @@ export async function runAutoBootstrap(cryptoProviderName: string): Promise<Boot
       }
       conn.release();
     }
-  })();
+  })().catch((err) => {
+    bootstrapPromise = null;
+    throw err;
+  });
 
   return bootstrapPromise;
 }

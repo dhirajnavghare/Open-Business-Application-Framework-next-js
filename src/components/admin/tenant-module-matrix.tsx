@@ -215,7 +215,7 @@ export function TenantModuleMatrix({
                   const val = state.configJson[f.key] ?? manifest.defaultConfig[f.key];
                   const fieldId = `cfg-${key}-${f.key}`;
                   return (
-                    <div key={f.key} className="flex items-center justify-between gap-3 text-sm">
+                    <div key={f.key} className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between sm:gap-3 text-sm">
                       <div className="min-w-0">
                         <label htmlFor={fieldId} className="font-medium text-slate-800 cursor-pointer">
                           {f.label}
@@ -235,7 +235,7 @@ export function TenantModuleMatrix({
                         <Input
                           id={fieldId}
                           type="number"
-                          className="h-9 w-24 shrink-0 text-right"
+                          className="h-9 w-full sm:w-28 shrink-0 text-right"
                           value={String(val ?? 0)}
                           onChange={(e) => {
                             const raw = e.target.value;
@@ -247,7 +247,7 @@ export function TenantModuleMatrix({
                         <Input
                           id={fieldId}
                           type="text"
-                          className="h-9 w-40 shrink-0"
+                          className="h-9 w-full sm:w-44 shrink-0"
                           value={String(val ?? "")}
                           onChange={(e) => updateLocalConfig(key, f.key, e.target.value)}
                         />
@@ -255,7 +255,7 @@ export function TenantModuleMatrix({
                       {f.type === "select" && (
                         <Select
                           id={fieldId}
-                          className="h-9 w-44 shrink-0"
+                          className="h-9 w-full sm:w-48 shrink-0"
                           value={String(val ?? "")}
                           onChange={(e) => updateLocalConfig(key, f.key, e.target.value)}
                         >

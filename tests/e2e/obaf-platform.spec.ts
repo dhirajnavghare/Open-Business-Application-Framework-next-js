@@ -158,6 +158,46 @@ test.describe("OBAF End-to-End Platform Admin, 4-Gate Isolation, Security Header
     await expect(page.getByRole("heading", { name: /Your Account & Security/i })).toBeVisible();
     await expect(page.getByRole("button", { name: /Enable Two-Factor Authentication/i })).toBeVisible();
 
+    // Deep Verticals end-to-end smoke: toggle route_deposits, warehouse_gate, events_catering ON and exercise live DB actions
+    await page.goto(tenantConfigUrl);
+    await page.getByTestId("toggle-route_deposits").click();
+    await expect(page.getByText(/ENABLED immediately/i)).toBeVisible();
+    await page.getByTestId("toggle-warehouse_gate").click();
+    await page.getByTestId("toggle-events_catering").click();
+
+    await page.goto("/jars");
+    await expect(page.getByRole("heading", { name: /Water Jar & Deposit Route OS/i })).toBeVisible();
+    await page.getByLabel("Customer / Office").fill("E2E Water Clinic");
+    await page.getByRole("button", { name: /Add Customer/i }).click();
+    await expect(page.getByText("E2E Water Clinic", { exact: true }).first()).toBeVisible();
+    await page.getByRole("button", { name: /Log Trip/i }).first().click();
+    await page.getByLabel("Full jars delivered").fill("3");
+    await page.getByLabel("Empty jars returned").fill("1");
+    await page.getByRole("button", { name: /^Save$/ }).click();
+    await expect(page.getByText("2 jars", { exact: true })).toBeVisible();
+    await expect(page.getByText("Recent Deliveries & Returns")).toBeVisible();
+
+    await page.goto("/gate");
+    await expect(page.getByRole("heading", { name: /Warehouse Gate-In & Dock TAT/i })).toBeVisible();
+    await page.getByLabel("Vehicle Number").fill("MH31E2E99");
+    await page.getByLabel("Transporter Name").fill("E2E Logistics");
+    await page.getByRole("button", { name: /Issue Gate-In Pass/i }).click();
+    await expect(page.getByText("MH31E2E99", { exact: true }).first()).toBeVisible();
+    await page.getByRole("button", { name: /Check Out/i }).first().click();
+    await expect(page.getByText("Exited", { exact: true }).first()).toBeVisible();
+
+    await page.goto("/events");
+    await expect(page.getByRole("heading", { name: /Tent House & Catering Inventory/i })).toBeVisible();
+    await page.getByLabel("Event Name").fill("E2E Reception");
+    await page.getByLabel("Client Name").fill("E2E Host");
+    await page.getByLabel("Venue / Lawn").fill("Grand Lawn");
+    await page.getByRole("button", { name: /Save Event Booking/i }).click();
+    await expect(page.getByText("E2E Reception", { exact: true }).first()).toBeVisible();
+    await page.getByRole("button", { name: /Add Item/i }).first().click();
+    await page.getByLabel("Extra item name").fill("Tables");
+    await page.getByRole("button", { name: /^Add$/ }).click();
+    await expect(page.getByText("Tables", { exact: true }).first()).toBeVisible();
+
     // Responsive mobile viewport (390x844): drawer opens/closes with Escape, no horizontal overflow
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto("/billing");
@@ -175,6 +215,16 @@ test.describe("OBAF End-to-End Platform Admin, 4-Gate Isolation, Security Header
     await expect(page.getByRole("navigation", { name: /Mobile Platform Admin navigation/i })).toBeVisible();
     const adminOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
     expect(adminOverflow).toBeLessThanOrEqual(2);
+
+    // Verify 390px mobile AND 768px tablet layouts have zero horizontal overflow across verticals
+    for (const vp of [{ width: 390, height: 844 }, { width: 768, height: 1024 }]) {
+      await page.setViewportSize(vp);
+      for (const route of ["/jars", "/gate", "/events", "/account"]) {
+        await page.goto(route);
+        const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+        expect(overflow, `Overflow ${overflow}px on ${route} at ${vp.width}x${vp.height}`).toBeLessThanOrEqual(2);
+      }
+    }
 
     expect(pageErrors, `Unexpected page errors: ${pageErrors.join("; ")}`).toEqual([]);
     expect(consoleErrors, `Unexpected console errors: ${consoleErrors.join("; ")}`).toEqual([]);
@@ -217,19 +267,34 @@ test.describe("OBAF End-to-End Platform Admin, 4-Gate Isolation, Security Header
     const unauthAtt = await request.get("/api/attachments?entityType=invoice&entityId=test");
     expect(unauthAtt.status()).toBe(401);
 
+    // Hardware/Watcher bridge APIs reject GET (405) and unauthenticated POST (401)
+    for (const bridge of ["/api/integrations/lab-watcher", "/api/integrations/weighbridge"]) {
+      const bGet = await request.get(bridge);
+      expect(bGet.status(), `Expected 405 on GET ${bridge}`).toBe(405);
+      const bNoAuth = await request.post(bridge, { data: { tenantSlug: "x" } });
+      expect(bNoAuth.status(), `Expected 401 on POST ${bridge}`).toBe(401);
+    }
+
+    // All 9 deep-vertical routes redirect unauthenticated requests cleanly to /login?next=...
+    for (const vRoute of ["/broker", "/gate", "/rmc", "/ipd", "/events", "/jars", "/solar", "/mill", "/jewellery"]) {
+      const vr = await request.get(vRoute, { maxRedirects: 0 });
+      expect(vr.status(), `Expected 307 redirect on ${vRoute}`).toBe(307);
+      expect(decodeURIComponent(vr.headers()["location"] ?? "")).toContain(`/login?next=${vRoute}`);
+    }
+
     // Malformed /verify doc ID never triggers 500
     const badVerify = await page.goto("/verify/INVALID-ID");
     expect(badVerify?.status()).toBeLessThan(500);
     expect(badVerify?.headers()["x-robots-tag"]).toContain("noindex");
 
-    // SEO & PWA endpoints return 200
-    for (const p of ["/manifest.webmanifest", "/robots.txt", "/sitemap.xml", "/icon", "/apple-icon"]) {
+    // SEO & PWA endpoints return 200 (including 512px maskable icon and offline fallback)
+    for (const p of ["/manifest.webmanifest", "/robots.txt", "/sitemap.xml", "/icon", "/icon-512", "/apple-icon", "/offline"]) {
       const r = await request.get(p);
       expect(r.status(), `Expected 200 on ${p}`).toBe(200);
     }
 
     // Open redirect guard on login page keeps user on local origin
     await page.goto("/login?next=//evil.example.com");
-    await expect(page).toHaveURL(/127\.0\.0\.1:3000\/login/);
+    await expect(page).toHaveURL(/127\.0\.0\.1:\d+\/login/);
   });
 });

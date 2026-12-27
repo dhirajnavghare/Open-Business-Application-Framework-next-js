@@ -1,5 +1,5 @@
 import { cacheLife, cacheTag } from "next/cache";
-import { and, eq } from "drizzle-orm";
+import { and, eq, isNotNull } from "drizzle-orm";
 import { db } from "@/db";
 import {
   tenantDomains,
@@ -172,7 +172,7 @@ export async function resolveTenantIdByDomain(hostname: string): Promise<string 
   const rows = await db
     .select({ tenantId: tenantDomains.tenantId })
     .from(tenantDomains)
-    .where(eq(tenantDomains.domain, cleanHost))
+    .where(and(eq(tenantDomains.domain, cleanHost), isNotNull(tenantDomains.verifiedAt)))
     .limit(1);
   return rows[0]?.tenantId ?? null;
 }

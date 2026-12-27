@@ -21,6 +21,9 @@ import { formatDateTime } from "@/lib/utils";
 type UnitsProps = {
   gridMode: "STUDY_SEATS" | "PG_ROOMS" | "PLOT_LAYOUT";
   defaultElectricityRate: number;
+  holdDurationHours?: number;
+  enableSubMeterSplitting?: boolean;
+  enableShiftBookings?: boolean;
   groups: Array<{ id: string; name: string; groupType: string; layoutWidth: number; layoutHeight: number }>;
   units: Array<{
     id: string;
@@ -87,6 +90,9 @@ const SVG_FILL: Record<string, string> = {
 export function UnitsWorkspace({
   gridMode,
   defaultElectricityRate,
+  holdDurationHours = 48,
+  enableSubMeterSplitting = true,
+  enableShiftBookings = true,
   groups,
   units,
   bookings,
@@ -257,7 +263,7 @@ export function UnitsWorkspace({
           tabs={[
             { key: "grid", label: "Visual Map", icon: gridMode === "PLOT_LAYOUT" ? MapIcon : Grid3x3 },
             { key: "bookings", label: "Bookings", badge: bookings.length },
-            { key: "meters", label: "Electricity Split", icon: Zap },
+            ...(enableSubMeterSplitting ? [{ key: "meters" as const, label: "Electricity Split", icon: Zap }] : []),
             { key: "create", label: "New Layout", icon: Plus },
           ]}
         />
@@ -408,26 +414,28 @@ export function UnitsWorkspace({
                       {parties.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
                     </Select>
                   </div>
-                  <div className="space-y-1.5">
-                    <Label htmlFor="book-shift">Shift / Time Slot</Label>
-                    <Input id="book-shift" value={shiftName} onChange={(e) => setShiftName(e.target.value)} />
-                  </div>
+                  {enableShiftBookings && (
+                    <div className="space-y-1.5">
+                      <Label htmlFor="book-shift">Shift / Time Slot</Label>
+                      <Input id="book-shift" value={shiftName} onChange={(e) => setShiftName(e.target.value)} />
+                    </div>
+                  )}
                   <div className="space-y-1.5">
                     <Label htmlFor="book-amount">Amount (₹)</Label>
                     <Input id="book-amount" type="number" step="0.01" min="0" value={amount} onChange={(e) => setAmount(e.target.value)} />
                   </div>
                   <label className="flex items-start gap-2 text-sm text-slate-800 cursor-pointer">
                     <input type="checkbox" checked={confirmNow} onChange={(e) => setConfirmNow(e.target.checked)} className="mt-1 h-4 w-4 accent-teal-700" />
-                    <span>Confirm immediately (leave unchecked to place a temporary 48-hour hold)</span>
+                    <span>Confirm immediately (leave unchecked to place a temporary {holdDurationHours}-hour hold)</span>
                   </label>
                   <Button
                     type="submit"
                     size="lg"
                     className="w-full"
-                    disabled={busy || !partyId || (selectedUnit.status !== "AVAILABLE" && selectedUnit.status !== "HELD")}
+                    disabled={busy || !partyId || selectedUnit.status !== "AVAILABLE"}
                   >
                     <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
-                    {busy ? "Saving..." : confirmNow ? "Confirm Booking" : "Place 48-hr Hold"}
+                    {busy ? "Saving..." : confirmNow ? "Confirm Booking" : `Place ${holdDurationHours}-hr Hold`}
                   </Button>
                 </form>
               ) : (
@@ -496,7 +504,7 @@ export function UnitsWorkspace({
                 <div className="space-y-1.5"><Label htmlFor="mtr-code">Meter Name / Code</Label><Input id="mtr-code" value={meterCode} onChange={(e) => setMeterCode(e.target.value)} /></div>
                 <div className="space-y-1.5"><Label htmlFor="mtr-prev">Previous Reading (kWh)</Label><Input id="mtr-prev" type="number" step="0.01" value={prevRead} onChange={(e) => setPrevRead(e.target.value)} /></div>
                 <div className="space-y-1.5"><Label htmlFor="mtr-curr">Current Reading (kWh)</Label><Input id="mtr-curr" type="number" step="0.01" value={currRead} onChange={(e) => setCurrRead(e.target.value)} /></div>
-                <div className="space-y-1.5"><Label htmlFor="mtr-rate">Rate per Unit (₹)</Label><Input id="mtr-rate" type="number" step="0.01" value={ratePerUnit} onChange={(e) => setRatePerUnit(e.target.value)} /></div>
+                <div className="space-y-1.5"><Label htmlFor="mtr-rate">Rate per Unit (₹)</Label><Input id="mtr-rate" type="number" step="0.01" min="0.01" required value={ratePerUnit} onChange={(e) => setRatePerUnit(e.target.value)} /></div>
                 <div className="rounded-lg bg-slate-100 px-3 py-2 text-sm flex justify-between">
                   <span className="text-slate-600">{meterConsumed.toFixed(2)} kWh used</span>
                   <span className="font-bold text-slate-900">{formatINR(meterTotal)}</span>
@@ -553,7 +561,7 @@ export function UnitsWorkspace({
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div className="space-y-1.5"><Label htmlFor="grp-count">How many units?</Label><Input id="grp-count" type="number" min="1" max="120" value={gCount} onChange={(e) => setGCount(e.target.value)} /></div>
-                <div className="space-y-1.5"><Label htmlFor="grp-prefix">Label Prefix</Label><Input id="grp-prefix" value={gPrefix} onChange={(e) => setGPrefix(e.target.value)} placeholder="S or P" /></div>
+                <div className="space-y-1.5"><Label htmlFor="grp-prefix">Label Prefix</Label><Input id="grp-prefix" required maxLength={8} value={gPrefix} onChange={(e) => setGPrefix(e.target.value)} placeholder="S or P" /></div>
               </div>
               <Button type="submit" size="lg" disabled={busy}>{busy ? "Creating..." : "Create Layout"}</Button>
             </form>

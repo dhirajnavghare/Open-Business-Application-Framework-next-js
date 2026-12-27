@@ -105,6 +105,9 @@ export async function runAutoMigrations(options?: {
   if (force) {
     return exec();
   }
-  migrationPromise = exec();
+  migrationPromise = exec().catch((err) => {
+    migrationPromise = null;
+    throw err;
+  });
   return migrationPromise;
 }

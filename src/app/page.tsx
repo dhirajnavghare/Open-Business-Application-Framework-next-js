@@ -221,7 +221,7 @@ export default function HomePage() {
               "Dual-provider NIST FIPS 203/204/205 post-quantum cryptography",
               "Pure-JS PDF engine + native browser print with Devanagari fonts",
               "Safe RFC-4180 CSV import & tamper-evident SHA3-256 audit chain",
-              "Apache-2.0 open-source license (@obaf/*) with single-tenant lock mode",
+              "AGPL-3.0 open-source license (@obaf/*) with single-tenant lock mode",
             ].map((line) => (
               <div key={line} className="flex items-start gap-2">
                 <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-teal-700" aria-hidden="true" />

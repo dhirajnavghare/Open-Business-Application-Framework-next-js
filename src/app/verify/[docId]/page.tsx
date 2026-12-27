@@ -8,6 +8,7 @@ import { coreDocumentSignatures } from "@/db/schema";
 import { sha3Hex, verifyPlatformSignedPayload } from "@/core/crypto";
 import type { HybridSignatureV1, SlhDsaAnchorV1 } from "@/core/crypto/types";
 import { checkRateLimit } from "@/core/security/rate-limiter";
+import { getTrustedClientIp } from "@/core/security/client-ip";
 import { canonicalJson } from "@/lib/canonical-json";
 import { Badge, Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { formatINR } from "@/lib/decimal";
@@ -33,7 +34,7 @@ export default async function VerifyDocumentPage({
   const { docId } = await params;
 
   const hdrs = await headers();
-  const ip = hdrs.get("x-real-ip") ?? hdrs.get("x-forwarded-for")?.split(",")[0]?.trim() ?? "anon";
+  const ip = getTrustedClientIp(hdrs) ?? "anon";
   const rl = await checkRateLimit({ bucketKey: `verify:${ip}`, limit: 60, windowMs: 60_000 });
 
   if (!rl.allowed) {
@@ -62,7 +63,7 @@ export default async function VerifyDocumentPage({
 
   if (!doc) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-slate-100 px-4 py-12">
+      <main className="flex min-h-screen items-center justify-center bg-slate-100 px-4 py-12">
         <Card className="w-full max-w-lg border-red-200 shadow-lg">
           <CardHeader className="items-center text-center">
             <div className="flex h-14 w-14 items-center justify-center rounded-full bg-red-100 text-red-700">
@@ -71,7 +72,7 @@ export default async function VerifyDocumentPage({
             <CardTitle className="mt-2 text-xl">Document Not Found</CardTitle>
             <CardDescription>
               We could not find a genuine signed record for code{" "}
-              <code className="font-mono font-semibold text-slate-900">{docId.slice(0, 64)}</code>.
+              <code className="break-all font-mono font-semibold text-slate-900">{docId.slice(0, 64)}</code>.
               Please double-check the QR code or contact the business that issued your bill.
             </CardDescription>
           </CardHeader>
@@ -81,7 +82,7 @@ export default async function VerifyDocumentPage({
             </Link>
           </CardContent>
         </Card>
-      </div>
+      </main>
     );
   }
 

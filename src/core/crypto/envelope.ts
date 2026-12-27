@@ -330,6 +330,14 @@ export async function rotateTenantDek(
   tenantId: string,
   conn: DbOrTx = db,
 ): Promise<{ previousKid: string | null; newKid: string; newVersion: number }> {
+  // Serialize concurrent rotations on the tenant row BEFORE reading activeRows
+  await conn
+    .select({ id: tenants.id })
+    .from(tenants)
+    .where(eq(tenants.id, tenantId))
+    .limit(1)
+    .for("update");
+
   const activeRows = await conn
     .select()
     .from(tenantCryptoKeys)

@@ -1,0 +1,56 @@
+name: Bug Report
+description: Report reproducible unexpected behavior in OBAF
+labels: ["bug", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: Thanks for taking the time to report an issue! **For security vulnerabilities, please follow `SECURITY.md` instead of opening a public issue.**
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Clear description of the bug and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Enable module '...'
+        2. Go to '/...'
+        3. Click '...'
+        4. See error
+    validations:
+      required: true
+  - type: dropdown
+    id: deployment
+    attributes:
+      label: Deployment environment
+      options:
+        - Local development
+        - Hostinger Shared/Cloud Web Hosting
+        - Docker VPS (standalone)
+        - Dedicated single_tenant
+    validations:
+      required: true
+  - type: dropdown
+    id: database
+    attributes:
+      label: Database engine
+      options:
+        - MariaDB 10.11+
+        - MySQL 8.4 LTS
+        - Other (specify below)
+    validations:
+      required: true
+  - type: input
+    id: runtime
+    attributes:
+      label: Node.js / OpenSSL version
+      placeholder: e.g., Node 24.7 / OpenSSL 3.5.6
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant logs (redact all secrets!)
+      render: shell

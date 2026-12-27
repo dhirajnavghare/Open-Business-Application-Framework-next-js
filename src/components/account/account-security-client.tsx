@@ -1,13 +1,26 @@
 "use client";
 
 import React, { useState } from "react";
+import QRCode from "qrcode";
 import { toast } from "sonner";
-import { CheckCircle2, KeyRound, ShieldCheck, ShieldOff } from "lucide-react";
+import { CheckCircle2, Copy, KeyRound, ShieldCheck, ShieldOff } from "lucide-react";
 import { authClient } from "@/lib/auth-client";
 import { Button } from "@/components/ui/button";
 import { Badge, Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input, Label } from "@/components/ui/fields";
 import { InlineHint } from "@/components/ui/ux";
+
+const FRIENDLY_ROLES: Record<string, string> = {
+  platform_admin: "Platform Admin",
+  owner: "Owner",
+  admin: "Manager",
+  accountant: "Accountant",
+  dispatcher: "Dispatcher",
+  staff: "Staff",
+  member: "Team Member",
+  portal_client: "Client Portal",
+  user: "User",
+};
 
 export function AccountSecurityClient({
   userName,
@@ -23,9 +36,19 @@ export function AccountSecurityClient({
   const [enabled, setEnabled] = useState(initialTwoFactor);
   const [password, setPassword] = useState("");
   const [totpUri, setTotpUri] = useState<string | null>(null);
+  const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
   const [backupCodes, setBackupCodes] = useState<string[]>([]);
   const [verifyCode, setVerifyCode] = useState("");
   const [busy, setBusy] = useState(false);
+
+  const copyText = async (label: string, text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      toast.success(`${label} copied.`);
+    } catch {
+      toast.error(`Could not copy ${label.toLowerCase()}. Select and copy it manually.`);
+    }
+  };
 
   const handleEnable = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -40,10 +63,13 @@ export function AccountSecurityClient({
         toast.info("OTP two-factor method is active on this server.");
         return;
       }
-      setTotpUri(res.data.totpURI);
+      const uri = res.data.totpURI;
+      setTotpUri(uri);
       setBackupCodes(res.data.backupCodes ?? []);
       setPassword("");
-      toast.success("Two-factor secret generated. Scan or enter it in your authenticator app.");
+      const dataUrl = await QRCode.toDataURL(uri, { width: 196, margin: 1 }).catch(() => null);
+      setQrDataUrl(dataUrl);
+      toast.success("Two-factor secret generated. Scan the QR code in your authenticator app.");
     } catch {
       toast.error("Could not start two-factor setup.");
     } finally {
@@ -62,6 +88,7 @@ export function AccountSecurityClient({
       }
       setEnabled(true);
       setTotpUri(null);
+      setQrDataUrl(null);
       setVerifyCode("");
       toast.success("Two-factor authentication is now ON for your account.");
     } catch {
@@ -115,7 +142,7 @@ export function AccountSecurityClient({
           </div>
           <div>
             <div className="text-xs text-slate-500">Role</div>
-            <Badge variant="secondary" className="mt-0.5">{role}</Badge>
+            <Badge variant="secondary" className="mt-0.5">{FRIENDLY_ROLES[role] ?? role}</Badge>
           </div>
           <div>
             <div className="text-xs text-slate-500">Two-Factor Login (2FA)</div>
@@ -160,14 +187,30 @@ export function AccountSecurityClient({
           {totpUri && (
             <div className="space-y-4">
               <InlineHint>
-                Copy the setup link below into your authenticator app, then enter the 6-digit code it displays to finish turning on 2FA.
+                Scan this QR code (or copy the setup link) in your authenticator app, then enter the 6-digit code to finish turning on 2FA.
               </InlineHint>
-              <div className="break-all rounded-lg border border-slate-200 bg-slate-50 p-3 font-mono text-xs text-slate-800">
-                {totpUri}
+              {qrDataUrl && (
+                <div className="flex justify-center rounded-lg border border-slate-200 bg-white p-4">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img src={qrDataUrl} alt="Two-factor authentication setup QR code" width={196} height={196} />
+                </div>
+              )}
+              <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                <div className="flex-1 break-all rounded-lg border border-slate-200 bg-slate-50 p-3 font-mono text-xs text-slate-800">
+                  {totpUri}
+                </div>
+                <Button type="button" variant="outline" size="sm" onClick={() => void copyText("Setup link", totpUri)}>
+                  <Copy className="h-3.5 w-3.5" aria-hidden="true" /> Copy
+                </Button>
               </div>
               {backupCodes.length > 0 && (
                 <div className="rounded-lg border border-amber-200 bg-amber-50 p-3">
-                  <div className="text-xs font-semibold text-amber-900">Save these emergency backup codes somewhere safe:</div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-amber-900">Save these emergency backup codes somewhere safe:</span>
+                    <Button type="button" variant="outline" size="sm" onClick={() => void copyText("Backup codes", backupCodes.join("\n"))}>
+                      <Copy className="h-3.5 w-3.5" aria-hidden="true" /> Copy All
+                    </Button>
+                  </div>
                   <div className="mt-2 grid grid-cols-2 gap-1 font-mono text-xs text-amber-950">
                     {backupCodes.map((c) => <span key={c}>{c}</span>)}
                   </div>
@@ -189,6 +232,19 @@ export function AccountSecurityClient({
                 </div>
                 <Button type="submit" disabled={busy}>
                   <CheckCircle2 className="h-4 w-4" aria-hidden="true" /> Confirm & Turn On
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  disabled={busy}
+                  onClick={() => {
+                    setTotpUri(null);
+                    setQrDataUrl(null);
+                    setBackupCodes([]);
+                    setVerifyCode("");
+                  }}
+                >
+                  Cancel
                 </Button>
               </form>
             </div>

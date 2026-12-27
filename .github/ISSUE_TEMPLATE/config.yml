@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: GitHub Discussions (Questions & Architecture)
+    url: https://github.com/dhirajnavghare/Open-Business-Application-Framework-next-js/discussions
+    about: Ask setup, deployment, or module-design questions.
+  - name: Security Vulnerability Disclosure
+    url: https://github.com/dhirajnavghare/Open-Business-Application-Framework-next-js/blob/main/SECURITY.md
+    about: Report vulnerabilities privately — do NOT open a public issue.

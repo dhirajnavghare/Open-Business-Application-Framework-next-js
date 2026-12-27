@@ -42,6 +42,8 @@ import { formatDateShort } from "@/lib/utils";
 type BillingWorkspaceProps = {
   taxMode: string;
   enableMandiPatti: boolean;
+  enableThermal80mm?: boolean;
+  canFinalize?: boolean;
   defaultTemplate: "a4_gst_invoice" | "thermal_80mm" | "a5_bilingual_patti" | "lr_3copy_bilty";
   invoices: Array<{
     id: string;
@@ -77,6 +79,8 @@ const INVOICE_STATUS_META: Record<string, { label: string; variant: "success" | 
 export function BillingWorkspace({
   taxMode,
   enableMandiPatti,
+  enableThermal80mm = true,
+  canFinalize = true,
   defaultTemplate,
   invoices,
   parties,
@@ -103,7 +107,7 @@ export function BillingWorkspace({
   );
   const [template, setTemplate] = useState(defaultTemplate);
   const [isInterState, setIsInterState] = useState(false);
-  const [finalizeNow, setFinalizeNow] = useState(true);
+  const [finalizeNow, setFinalizeNow] = useState(canFinalize);
   const [lines, setLines] = useState<
     Array<{ id: string; itemId: string; description: string; qty: string; rate: string; taxRate: string }>
   >([
@@ -353,11 +357,9 @@ export function BillingWorkspace({
       setIName("");
       setLines((prev) =>
         prev.map((ln, idx) =>
-          idx === 0 && !ln.description
+          idx === 0 && !ln.description && !ln.itemId
             ? { ...ln, itemId: res.id, description: iName.trim(), rate: iPrice, taxRate: iTax }
-            : idx === 0
-              ? { ...ln, itemId: res.id, description: iName.trim(), rate: iPrice, taxRate: iTax }
-              : ln,
+            : ln,
         ),
       );
       router.refresh();
@@ -517,7 +519,7 @@ export function BillingWorkspace({
                         </TableCell>
                         <TableCell className="text-right">
                           <div className="inline-flex items-center gap-1.5">
-                            {inv.status === "DRAFT" && (
+                            {inv.status === "DRAFT" && canFinalize && (
                               <Button size="sm" onClick={() => handleFinalize(inv.id)} disabled={busy}>
                                 <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" /> Finalize
                               </Button>
@@ -593,7 +595,7 @@ export function BillingWorkspace({
                   value={invoiceType}
                   onChange={(e) => setInvoiceType(e.target.value as "TAX_INVOICE" | "BILL_OF_SUPPLY" | "PATTI")}
                 >
-                  <option value="TAX_INVOICE">Tax Invoice (GST)</option>
+                  {taxMode !== "NON_GST" && <option value="TAX_INVOICE">Tax Invoice (GST)</option>}
                   <option value="BILL_OF_SUPPLY">Bill of Supply (Non-GST)</option>
                   {enableMandiPatti && <option value="PATTI">Bilingual Mandi Patti</option>}
                 </Select>
@@ -606,7 +608,9 @@ export function BillingWorkspace({
                   onChange={(e) => setTemplate(e.target.value as typeof template)}
                 >
                   <option value="a4_gst_invoice">A4 Full Page (GST)</option>
-                  <option value="thermal_80mm">Thermal 80mm Slip</option>
+                  {(enableThermal80mm || defaultTemplate === "thermal_80mm") && (
+                    <option value="thermal_80mm">Thermal 80mm Slip</option>
+                  )}
                   <option value="a5_bilingual_patti">A5 Patti (EN / MR / HI)</option>
                   <option value="lr_3copy_bilty">3-Copy Bilty Format</option>
                 </Select>
@@ -691,8 +695,9 @@ export function BillingWorkspace({
                               type="number"
                               step="0.01"
                               min="0"
-                              max="100"
-                              value={ln.taxRate}
+                              max="50"
+                              disabled={taxMode !== "GST"}
+                              value={taxMode === "GST" ? ln.taxRate : "0"}
                               onChange={(e) => updateLine(ln.id, { taxRate: e.target.value })}
                             />
                           </div>
@@ -724,27 +729,27 @@ export function BillingWorkspace({
                   </div>
                   <div className="space-y-1.5">
                     <Label htmlFor="mandi-gross">Gross Weight (kg)</Label>
-                    <Input id="mandi-gross" type="number" step="0.01" value={grossWt} onChange={(e) => setGrossWt(e.target.value)} />
+                    <Input id="mandi-gross" type="number" step="0.01" min="0.01" required value={grossWt} onChange={(e) => setGrossWt(e.target.value)} />
                   </div>
                   <div className="space-y-1.5">
                     <Label htmlFor="mandi-tare">Tare Weight (kg)</Label>
-                    <Input id="mandi-tare" type="number" step="0.01" value={tareWt} onChange={(e) => setTareWt(e.target.value)} />
+                    <Input id="mandi-tare" type="number" step="0.01" min="0" required value={tareWt} onChange={(e) => setTareWt(e.target.value)} />
                   </div>
                   <div className="space-y-1.5">
                     <Label htmlFor="mandi-rate">Rate per Quintal (₹)</Label>
-                    <Input id="mandi-rate" type="number" step="0.01" value={rateQtl} onChange={(e) => setRateQtl(e.target.value)} />
+                    <Input id="mandi-rate" type="number" step="0.01" min="0.01" required value={rateQtl} onChange={(e) => setRateQtl(e.target.value)} />
                   </div>
                   <div className="space-y-1.5">
                     <Label htmlFor="mandi-hamali">Hamali (₹)</Label>
-                    <Input id="mandi-hamali" type="number" step="0.01" value={hamali} onChange={(e) => setHamali(e.target.value)} />
+                    <Input id="mandi-hamali" type="number" step="0.01" min="0" value={hamali} onChange={(e) => setHamali(e.target.value)} />
                   </div>
                   <div className="space-y-1.5">
                     <Label htmlFor="mandi-tulai">Tulai (₹)</Label>
-                    <Input id="mandi-tulai" type="number" step="0.01" value={tulai} onChange={(e) => setTulai(e.target.value)} />
+                    <Input id="mandi-tulai" type="number" step="0.01" min="0" value={tulai} onChange={(e) => setTulai(e.target.value)} />
                   </div>
                   <div className="space-y-1.5">
                     <Label htmlFor="mandi-pct">Commission (%)</Label>
-                    <Input id="mandi-pct" type="number" step="0.01" value={commPct} onChange={(e) => setCommPct(e.target.value)} />
+                    <Input id="mandi-pct" type="number" step="0.01" min="0" max="25" value={commPct} onChange={(e) => setCommPct(e.target.value)} />
                   </div>
                 </>
               )}
@@ -768,10 +773,14 @@ export function BillingWorkspace({
                     Buyer is in another state (charge IGST)
                   </label>
                 )}
-                <label className="flex items-center gap-2 text-sm text-slate-800 cursor-pointer">
-                  <input type="checkbox" checked={finalizeNow} onChange={(e) => setFinalizeNow(e.target.checked)} className="h-4 w-4 accent-teal-700" />
-                  Finalize right away (updates stock & adds verification QR)
-                </label>
+                {canFinalize ? (
+                  <label className="flex items-center gap-2 text-sm text-slate-800 cursor-pointer">
+                    <input type="checkbox" checked={finalizeNow} onChange={(e) => setFinalizeNow(e.target.checked)} className="h-4 w-4 accent-teal-700" />
+                    Finalize right away (updates stock & adds verification QR)
+                  </label>
+                ) : (
+                  <span className="text-xs text-slate-600">Saved as Draft for manager approval.</span>
+                )}
               </div>
               <div className="flex flex-wrap gap-2 sm:col-span-2 lg:col-span-3">
                 <Button type="submit" size="lg" disabled={busy || !partyId}>
@@ -937,7 +946,19 @@ export function BillingWorkspace({
                 </div>
                 <div className="space-y-1.5">
                   <Label htmlFor="pay-amt">Amount Received (₹) <span className="text-red-600">*</span></Label>
-                  <Input id="pay-amt" type="number" step="0.01" min="0.01" required value={payAmt} onChange={(e) => setPayAmt(e.target.value)} />
+                  <Input
+                    id="pay-amt"
+                    type="number"
+                    step="0.01"
+                    min="0.01"
+                    max={(() => {
+                      const f = openInvoices.find((i) => i.id === payInvId);
+                      return f ? subMoney(f.grandTotal, f.paidAmount) : undefined;
+                    })()}
+                    required
+                    value={payAmt}
+                    onChange={(e) => setPayAmt(e.target.value)}
+                  />
                   <p className="text-xs text-slate-500">Auto-fills full remaining balance; edit for partial payment.</p>
                 </div>
                 <div className="space-y-1.5">

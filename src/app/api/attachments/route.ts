@@ -15,6 +15,7 @@ import { hasRolePermission, resolveActiveTenantId } from "@/core/security/guard"
 import { checkRateLimit } from "@/core/security/rate-limiter";
 import { appendAuditLog } from "@/core/audit/chain";
 import { sha3Hex } from "@/core/crypto";
+import { logger } from "@/lib/logger";
 
 const entityQuerySchema = z.object({
   entityType: z.string().regex(/^[a-z0-9_]{2,48}$/),
@@ -141,24 +142,6 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: mimeCheck.reason }, { status: 400 });
   }
 
-  // Enforce tenant storage quota
-  const [quota] = await db
-    .select({ maxStorageMb: tenantQuotas.maxStorageMb })
-    .from(tenantQuotas)
-    .where(eq(tenantQuotas.tenantId, authRes.tenantId))
-    .limit(1);
-  const [usedRow] = await db
-    .select({ totalBytes: sql<number>`COALESCE(SUM(${coreAttachments.sizeBytes}), 0)` })
-    .from(coreAttachments)
-    .where(eq(coreAttachments.tenantId, authRes.tenantId));
-  const maxBytes = (quota?.maxStorageMb ?? 1024) * 1024 * 1024;
-  if (Number(usedRow?.totalBytes ?? 0) + bytes.byteLength > maxBytes) {
-    return NextResponse.json(
-      { error: "Storage limit reached for this workspace. Contact your administrator." },
-      { status: 413 },
-    );
-  }
-
   const storageKey = generateStorageKey(authRes.tenantId, mimeCheck.ext);
   const storage = getStorageAdapter();
   const safeOriginalName = file.name.replace(/[\r\n\0/\\]/g, "_").slice(0, 200) || `file.${mimeCheck.ext}`;
@@ -167,8 +150,26 @@ export async function POST(request: NextRequest) {
 
   await storage.put(storageKey, bytes, mimeCheck.mime);
 
+  let quotaExceeded = false;
   try {
     await db.transaction(async (tx) => {
+      // Lock tenant row to serialize storage quota enforcement
+      await tx.select({ id: tenants.id }).from(tenants).where(eq(tenants.id, authRes.tenantId)).limit(1).for("update");
+      const [quota] = await tx
+        .select({ maxStorageMb: tenantQuotas.maxStorageMb })
+        .from(tenantQuotas)
+        .where(eq(tenantQuotas.tenantId, authRes.tenantId))
+        .limit(1);
+      const [usedRow] = await tx
+        .select({ totalBytes: sql<number>`COALESCE(SUM(${coreAttachments.sizeBytes}), 0)` })
+        .from(coreAttachments)
+        .where(eq(coreAttachments.tenantId, authRes.tenantId));
+      const maxBytes = (quota?.maxStorageMb ?? 1024) * 1024 * 1024;
+      if (Number(usedRow?.totalBytes ?? 0) + bytes.byteLength > maxBytes) {
+        quotaExceeded = true;
+        throw new Error("QUOTA_EXCEEDED");
+      }
+
       await tx.insert(coreAttachments).values({
         id,
         tenantId: authRes.tenantId,
@@ -202,7 +203,15 @@ export async function POST(request: NextRequest) {
       );
     });
   } catch (err) {
-    await storage.delete(storageKey).catch(() => {});
+    await storage.delete(storageKey).catch((delErr) => {
+      logger.error({ err: delErr, tenantId: authRes.tenantId, storageKey }, "Failed to clean up aborted attachment upload");
+    });
+    if (quotaExceeded) {
+      return NextResponse.json(
+        { error: "Storage limit reached for this workspace. Contact your administrator." },
+        { status: 413 },
+      );
+    }
     throw err;
   }
 

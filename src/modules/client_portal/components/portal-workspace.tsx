@@ -135,7 +135,7 @@ export function PortalWorkspace({
               <EmptyState icon={Boxes} title="No stock shared yet" description="Available godown batches assigned to your account will show here." />
             ) : (
               <Table>
-                <TableHeader><TableRow><TableHead>Code</TableHead><TableHead>Item</TableHead><TableHead>Godown</TableHead><TableHead>Batch</TableHead><TableHead>Available</TableHead></TableRow></TableHeader>
+                <TableHeader><TableRow><TableHead>Code</TableHead><TableHead>Item</TableHead><TableHead>Godown</TableHead><TableHead>Batch</TableHead><TableHead>Expiry</TableHead><TableHead>Available</TableHead></TableRow></TableHeader>
                 <TableBody>
                   {filteredStock.map((s) => (
                     <TableRow key={s.id}>
@@ -143,6 +143,7 @@ export function PortalWorkspace({
                       <TableCell className="font-medium">{s.itemName}</TableCell>
                       <TableCell>{s.godownName}</TableCell>
                       <TableCell className="font-mono text-xs">{s.batchNumber}</TableCell>
+                      <TableCell className="text-xs text-slate-600">{s.expiryDate ? formatDateShort(s.expiryDate) : "—"}</TableCell>
                       <TableCell className="font-mono font-semibold">{s.qtyAvailable}</TableCell>
                     </TableRow>
                   ))}
@@ -191,11 +192,15 @@ export function PortalWorkspace({
                       <TableCell>{formatINR(l.totalFreight)}</TableCell>
                       <TableCell><Badge variant={l.status === "POD_VERIFIED" ? "success" : "info"}>{l.status === "POD_VERIFIED" ? "Delivered" : l.status}</Badge></TableCell>
                       <TableCell className="text-right">
-                        {l.docSignatureId ? (
-                          <Link href={`/verify/${l.docSignatureId}`} className="inline-flex items-center gap-1 text-xs font-medium text-teal-700 hover:underline">
-                            <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" /> Verify
-                          </Link>
-                        ) : "—"}
+                        <div className="inline-flex flex-wrap justify-end gap-2">
+                          <a href={`/api/pdf/lr/${l.id}`} className="text-xs font-medium text-slate-700 hover:underline">PDF</a>
+                          <Link href={`/print/lr/${l.id}`} className="text-xs font-medium text-slate-700 hover:underline">Print</Link>
+                          {l.docSignatureId && (
+                            <Link href={`/verify/${l.docSignatureId}`} className="inline-flex items-center gap-1 text-xs font-medium text-teal-700 hover:underline">
+                              <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" /> Verify
+                            </Link>
+                          )}
+                        </div>
                       </TableCell>
                     </TableRow>
                   ))}

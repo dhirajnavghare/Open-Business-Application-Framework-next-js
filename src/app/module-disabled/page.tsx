@@ -12,11 +12,13 @@ export default async function ModuleDisabledPage({
 }) {
   const sp = await searchParams;
   const raw = sp.module ?? "";
-  const manifest = raw in MODULE_MANIFESTS ? MODULE_MANIFESTS[raw as ModuleKey] : null;
+  const manifest = Object.hasOwn(MODULE_MANIFESTS, raw)
+    ? MODULE_MANIFESTS[raw as ModuleKey]
+    : null;
   const friendlyName = manifest?.shortName ?? "This feature";
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-slate-50 px-4 py-10">
+    <main className="flex min-h-screen items-center justify-center bg-slate-50 px-4 py-10">
       <Card className="w-full max-w-md text-center shadow-md">
         <CardHeader className="items-center">
           <div className="flex h-14 w-14 items-center justify-center rounded-full bg-amber-100 text-amber-800">
@@ -48,6 +50,6 @@ export default async function ModuleDisabledPage({
           </div>
         </CardContent>
       </Card>
-    </div>
+    </main>
   );
 }

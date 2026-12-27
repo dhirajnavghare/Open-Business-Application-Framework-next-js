@@ -19,8 +19,10 @@ import {
   tenantModules,
   tenantProfiles,
   tenantQuotas,
+  tenants,
 } from "@/db/schema";
 import { hasRolePermission, requireActionContext } from "@/core/security/guard";
+import { logger } from "@/lib/logger";
 import { getActiveCustomFields } from "@/core/custom-fields/queries";
 import { validateCustomFields } from "@/core/custom-fields/schema";
 import { dispatchTenantWebhooks } from "@/core/webhooks/dispatcher";
@@ -214,7 +216,10 @@ const invoiceLineSchema = z
     rate: z.coerce.number().min(0).max(100_000_000),
     taxRate: z.coerce.number().min(0).max(50).default(0),
   })
-  .strict();
+  .strict()
+  .refine((l) => l.qty * l.rate <= 9_999_999_999.99, {
+    message: "Line amount exceeds supported maximum.",
+  });
 
 const mandiSchema = z
   .object({
@@ -230,6 +235,9 @@ const mandiSchema = z
   .strict()
   .refine((m) => m.grossWeightKg > m.tareWeightKg, {
     message: "Gross weight must be strictly greater than tare weight.",
+  })
+  .refine((m) => ((m.grossWeightKg - m.tareWeightKg) / 100) * m.ratePerQuintal <= 9_999_999_999.99, {
+    message: "Mandi settlement amount exceeds supported maximum.",
   });
 
 const createInvoiceSchema = z
@@ -262,6 +270,8 @@ export async function createInvoiceAction(raw: unknown) {
   }
 
   const result = await db.transaction(async (tx) => {
+    // Lock tenant row FIRST to serialize monthly invoice quota checks
+    await tx.select({ id: tenants.id }).from(tenants).where(eq(tenants.id, ctx.tenantId)).limit(1).for("update");
     // Enforce monthly invoice quota from tenant_quotas
     const [quota] = await tx
       .select({ maxMonthlyInvoices: tenantQuotas.maxMonthlyInvoices })
@@ -545,7 +555,9 @@ export async function createInvoiceAction(raw: unknown) {
         grandTotal: result.grandTotal,
         docSignatureId: result.docSignatureId,
       },
-    }).catch(() => {});
+    }).catch((err) => {
+      logger.error({ err, tenantId: ctx.tenantId, invoiceId: result.invoiceId }, "Webhook dispatch failed after invoice.finalized");
+    });
   }
 
   revalidatePath("/billing");
@@ -780,7 +792,9 @@ export async function finalizeInvoiceAction(rawInvoiceId: string) {
       invoiceId,
       docSignatureId: docId,
     },
-  }).catch(() => {});
+  }).catch((err) => {
+    logger.error({ err, tenantId: ctx.tenantId, invoiceId }, "Webhook dispatch failed after draft finalize");
+  });
 
   revalidatePath("/billing");
   revalidatePath("/inventory");
@@ -937,7 +951,9 @@ export async function recordPaymentAction(raw: unknown) {
       mode: input.mode,
       newStatus: res.newStatus,
     },
-  }).catch(() => {});
+  }).catch((err) => {
+    logger.error({ err, tenantId: ctx.tenantId, paymentId: res.paymentId }, "Webhook dispatch failed after payment.recorded");
+  });
 
   revalidatePath("/billing");
   revalidatePath("/recovery");
