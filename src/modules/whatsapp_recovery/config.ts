@@ -22,12 +22,30 @@ export function buildMultilingualReminder(params: {
 }): string {
   const payLine = params.upiLink ? `\nUPI Pay: ${params.upiLink}` : "";
   if (params.language === "mr") {
-    return `नमस्कार ${params.partyName}, ${params.businessName} कडून नम्र स्मरणपत्र: आपले बिल ${params.refNumber} साठी ₹${params.amountDue} थकीत आहे (${params.daysOverdue} दिवस उशीर). कृपया लवकरात लवकर पेमेंट करावे.${payLine}`;
+    const duePhrase =
+      params.daysOverdue > 0
+        ? `${params.daysOverdue} दिवस उशीर`
+        : params.daysOverdue === 0
+          ? "आज देय"
+          : `${Math.abs(params.daysOverdue)} दिवसांत देय`;
+    return `नमस्कार ${params.partyName}, ${params.businessName} कडून नम्र स्मरणपत्र: आपले बिल ${params.refNumber} साठी ₹${params.amountDue} थकीत आहे (${duePhrase}). कृपया लवकरात लवकर पेमेंट करावे.${payLine}`;
   }
   if (params.language === "hi") {
-    return `नमस्ते ${params.partyName}, ${params.businessName} से विनम्र अनुस्मारक: आपका बिल ${params.refNumber} की राशि ₹${params.amountDue} बकाया है (${params.daysOverdue} दिन लंबित)। कृपया शीघ्र भुगतान करें।${payLine}`;
+    const duePhrase =
+      params.daysOverdue > 0
+        ? `${params.daysOverdue} दिन लंबित`
+        : params.daysOverdue === 0
+          ? "आज देय"
+          : `${Math.abs(params.daysOverdue)} दिनों में देय`;
+    return `नमस्ते ${params.partyName}, ${params.businessName} से विनम्र अनुस्मारक: आपका बिल ${params.refNumber} की राशि ₹${params.amountDue} बकाया है (${duePhrase})। कृपया शीघ्र भुगतान करें।${payLine}`;
   }
-  return `Hello ${params.partyName}, friendly reminder from ${params.businessName}: Rs. ${params.amountDue} is pending for ${params.refNumber} (${params.daysOverdue} days overdue). Kindly settle at your earliest convenience.${payLine}`;
+  const duePhrase =
+    params.daysOverdue > 0
+      ? `${params.daysOverdue} days overdue`
+      : params.daysOverdue === 0
+        ? "due today"
+        : `due in ${Math.abs(params.daysOverdue)} days`;
+  return `Hello ${params.partyName}, friendly reminder from ${params.businessName}: Rs. ${params.amountDue} is pending for ${params.refNumber} (${duePhrase}). Kindly settle at your earliest convenience.${payLine}`;
 }
 
 export function classifyAgingBucket(daysOverdue: number): "DUE_SOON" | "0_7" | "8_15" | "16_30" | "30_PLUS" {

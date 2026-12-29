@@ -34,6 +34,8 @@ export type PdfInvoiceData = {
   docId: string;
   verifyUrl: string;
   template: PdfTemplateType;
+  status?: string;
+  isSigned?: boolean;
   tenantName: string;
   tenantLegalName: string;
   tenantAddress: string;
@@ -87,6 +89,8 @@ export type PdfInvoiceData = {
 export type PdfLrData = {
   docId: string;
   verifyUrl: string;
+  status?: string;
+  isSigned?: boolean;
   tenantName: string;
   tenantAddress: string;
   tenantPhone: string | null;
@@ -222,34 +226,69 @@ const styles = StyleSheet.create({
     fontWeight: "bold",
     borderRadius: 2,
   },
+  cancelledBanner: {
+    borderWidth: 1.5,
+    borderColor: "#b91c1c",
+    backgroundColor: "#fef2f2",
+    color: "#991b1b",
+    textAlign: "center",
+    fontWeight: "bold",
+    fontSize: 10,
+    paddingVertical: 5,
+    paddingHorizontal: 8,
+    marginBottom: 10,
+    borderRadius: 3,
+  },
 });
 
 async function makeQr(data: string): Promise<string> {
   return QRCode.toDataURL(data, { margin: 1, width: 180 });
 }
 
+function getInvoiceDocTitle(invoiceType: string, taxMode: string): string {
+  if (invoiceType === "PATTI") return "MANDI PATTI / SALE BILL";
+  if (invoiceType === "FREIGHT_INVOICE") return "FREIGHT INVOICE";
+  if (invoiceType === "BILL_OF_SUPPLY") return "BILL OF SUPPLY";
+  return taxMode === "GST" ? "TAX INVOICE" : "BILL OF SUPPLY";
+}
+
 export async function renderInvoicePdfBuffer(data: PdfInvoiceData): Promise<Buffer> {
   ensureFontsRegistered();
-  const verifyQr = await makeQr(data.verifyUrl);
+  const isCancelled = data.status === "CANCELLED";
+  const isSigned =
+    !isCancelled &&
+    (data.isSigned ?? (data.docId !== "DRAFT" && data.sigFingerprint !== "unsigned-draft"));
+  const verifyQr = isSigned ? await makeQr(data.verifyUrl) : null;
   const balanceDue = subMoney(data.grandTotal, data.paidAmount);
   const upiAmount = compareMoney(balanceDue, "0.00") > 0 ? balanceDue : "0.00";
+  const safePayeeName = data.tenantName.trim().slice(0, 60) || "Merchant";
   const upiQr =
-    data.upiVpa && compareMoney(upiAmount, "0.00") > 0
+    !isCancelled &&
+    data.status !== "DRAFT" &&
+    data.upiVpa &&
+    compareMoney(upiAmount, "0.00") > 0
       ? await makeQr(
-          `upi://pay?pa=${encodeURIComponent(data.upiVpa)}&pn=${encodeURIComponent(data.tenantName)}&am=${encodeURIComponent(upiAmount)}&cu=INR&tn=${encodeURIComponent(data.invoiceNumber)}`,
+          `upi://pay?pa=${encodeURIComponent(data.upiVpa)}&pn=${encodeURIComponent(safePayeeName)}&am=${encodeURIComponent(upiAmount)}&cu=INR&tn=${encodeURIComponent(data.invoiceNumber)}`,
         )
       : null;
+  const docTitle = getInvoiceDocTitle(data.invoiceType, data.taxMode);
 
   if (data.template === "thermal_80mm") {
-    const estimatedHeight = Math.max(360, 260 + data.lines.length * 24);
+    const estimatedHeight = Math.max(380, 290 + data.lines.length * 24);
     const doc = (
       <Document>
         <Page size={{ width: 226.77, height: estimatedHeight }} style={styles.pageThermal}>
+          {isCancelled && (
+            <Text style={[styles.cancelledBanner, { fontSize: 8.5, marginBottom: 6 }]}>
+              CANCELLED — VOID
+            </Text>
+          )}
           <Text style={{ fontWeight: "bold", fontSize: 10, textAlign: "center" }}>
             {data.tenantLegalName}
           </Text>
           <Text style={{ textAlign: "center", marginTop: 1 }}>{data.tenantAddress}</Text>
           {data.tenantGstin && <Text style={{ textAlign: "center" }}>GSTIN: {data.tenantGstin}</Text>}
+          <Text style={{ textAlign: "center", fontWeight: "bold", marginTop: 3 }}>{docTitle}</Text>
           <Text style={{ marginTop: 6, borderTopWidth: 0.5, borderColor: "#000", paddingTop: 4 }}>
             No: {data.invoiceNumber}
           </Text>
@@ -268,8 +307,20 @@ export async function renderInvoicePdfBuffer(data: PdfInvoiceData): Promise<Buff
             <Text>Rs. {data.grandTotal}</Text>
           </View>
           <View style={{ alignItems: "center", marginTop: 8 }}>
-            <Image src={verifyQr} style={{ width: 64, height: 64 }} />
-            <Text style={{ fontSize: 6.5, marginTop: 2 }}>PQC Signed: {data.sigFingerprint}</Text>
+            {isCancelled ? (
+              <Text style={{ fontSize: 7, fontWeight: "bold", color: "#991b1b" }}>
+                CANCELLED — SIGNATURE REVOKED
+              </Text>
+            ) : verifyQr ? (
+              <>
+                <Image src={verifyQr} style={{ width: 64, height: 64 }} />
+                <Text style={{ fontSize: 6.5, marginTop: 2 }}>PQC Signed: {data.sigFingerprint}</Text>
+              </>
+            ) : (
+              <Text style={{ fontSize: 6.5, color: "#92400e" }}>
+                UNSIGNED DRAFT — NOT FINALIZED
+              </Text>
+            )}
           </View>
         </Page>
       </Document>
@@ -281,6 +332,9 @@ export async function renderInvoicePdfBuffer(data: PdfInvoiceData): Promise<Buff
     const doc = (
       <Document>
         <Page size="A5" style={styles.pageA5}>
+          {isCancelled && (
+            <Text style={styles.cancelledBanner}>CANCELLED — VOID / DO NOT PAY</Text>
+          )}
           <View style={styles.headerRow}>
             <View>
               <Text style={styles.title}>{data.tenantLegalName}</Text>
@@ -344,12 +398,34 @@ export async function renderInvoicePdfBuffer(data: PdfInvoiceData): Promise<Buff
           )}
 
           <View style={styles.footer}>
-            <View>
-              <Text style={{ fontSize: 7.5, fontWeight: "bold" }}>OBAF Quantum-Safe Verification</Text>
-              <Text style={{ fontSize: 6.5, color: "#475569" }}>Ed25519 + ML-DSA-65 • {data.sigFingerprint}</Text>
-              <Text style={{ fontSize: 6.5, color: "#475569" }}>{data.verifyUrl}</Text>
-            </View>
-            <Image src={verifyQr} style={{ width: 56, height: 56 }} />
+            {isCancelled ? (
+              <View>
+                <Text style={{ fontSize: 8, fontWeight: "bold", color: "#991b1b" }}>
+                  CANCELLED — SIGNATURE REVOKED
+                </Text>
+                <Text style={{ fontSize: 6.5, color: "#7f1d1d" }}>
+                  Do not rely on or pay against this cancelled document.
+                </Text>
+              </View>
+            ) : verifyQr ? (
+              <>
+                <View>
+                  <Text style={{ fontSize: 7.5, fontWeight: "bold" }}>OBAF Quantum-Safe Verification</Text>
+                  <Text style={{ fontSize: 6.5, color: "#475569" }}>Ed25519 + ML-DSA-65 • {data.sigFingerprint}</Text>
+                  <Text style={{ fontSize: 6.5, color: "#475569" }}>{data.verifyUrl}</Text>
+                </View>
+                <Image src={verifyQr} style={{ width: 56, height: 56 }} />
+              </>
+            ) : (
+              <View>
+                <Text style={{ fontSize: 7.5, fontWeight: "bold", color: "#92400e" }}>
+                  UNSIGNED DRAFT — NOT FINALIZED
+                </Text>
+                <Text style={{ fontSize: 6.5, color: "#78350f" }}>
+                  Finalize this document to generate a post-quantum verification seal.
+                </Text>
+              </View>
+            )}
           </View>
         </Page>
       </Document>
@@ -357,10 +433,13 @@ export async function renderInvoicePdfBuffer(data: PdfInvoiceData): Promise<Buff
     return Buffer.from(await renderToBuffer(doc));
   }
 
-  // Default: A4 GST / Non-GST Invoice
+  // Default: A4 GST / Non-GST Invoice / Freight Invoice / Patti
   const doc = (
     <Document>
       <Page size="A4" style={styles.pageA4}>
+        {isCancelled && (
+          <Text style={styles.cancelledBanner}>CANCELLED — VOID / DO NOT PAY</Text>
+        )}
         <View style={styles.headerRow}>
           <View>
             <Text style={styles.title}>{data.tenantLegalName}</Text>
@@ -369,9 +448,7 @@ export async function renderInvoicePdfBuffer(data: PdfInvoiceData): Promise<Buff
             {data.tenantPhone && <Text style={styles.subtitle}>Ph: {data.tenantPhone}</Text>}
           </View>
           <View style={{ alignItems: "flex-end" }}>
-            <Text style={{ fontSize: 11, fontWeight: "bold" }}>
-              {data.taxMode === "GST" ? "TAX INVOICE" : "BILL OF SUPPLY"}
-            </Text>
+            <Text style={{ fontSize: 11, fontWeight: "bold" }}>{docTitle}</Text>
             <Text style={{ fontSize: 10, fontWeight: "bold", marginTop: 3 }}>
               {data.invoiceNumber}
             </Text>
@@ -389,62 +466,86 @@ export async function renderInvoicePdfBuffer(data: PdfInvoiceData): Promise<Buff
           </View>
           <View style={{ width: "36%", alignItems: "flex-end" }}>
             <Text style={{ fontSize: 7.5, fontWeight: "bold", color: "#64748b" }}>STATUS</Text>
-            <Text style={{ fontSize: 9, fontWeight: "bold", marginTop: 2 }}>
-              Paid: Rs. {data.paidAmount}
+            <Text style={{ fontSize: 9, fontWeight: "bold", marginTop: 2, color: isCancelled ? "#991b1b" : "#0f172a" }}>
+              {isCancelled ? "CANCELLED" : data.status ?? `Paid: Rs. ${data.paidAmount}`}
             </Text>
+            {!isCancelled && data.status && (
+              <Text style={styles.subtitle}>Paid: Rs. {data.paidAmount}</Text>
+            )}
             <Text style={styles.subtitle}>Tax Mode: {data.taxMode}</Text>
           </View>
         </View>
 
-        <View style={styles.tableHeader}>
-          <Text style={{ width: "36%" }}>Description</Text>
-          <Text style={{ width: "10%" }}>HSN</Text>
-          <Text style={{ width: "10%", textAlign: "right" }}>Qty</Text>
-          <Text style={{ width: "14%", textAlign: "right" }}>Rate (Rs.)</Text>
-          <Text style={{ width: "10%", textAlign: "right" }}>Tax %</Text>
-          <Text style={{ width: "20%", textAlign: "right" }}>Line Total (Rs.)</Text>
-        </View>
-        {data.lines.map((l, idx) => (
-          <View key={idx} style={styles.tableRow}>
-            <Text style={{ width: "36%" }}>{l.description}</Text>
-            <Text style={{ width: "10%" }}>{l.hsnSac ?? "—"}</Text>
-            <Text style={{ width: "10%", textAlign: "right" }}>{l.qty} {l.unit}</Text>
-            <Text style={{ width: "14%", textAlign: "right" }}>{l.rate}</Text>
-            <Text style={{ width: "10%", textAlign: "right" }}>{l.taxRate}%</Text>
-            <Text style={{ width: "20%", textAlign: "right" }}>{l.lineTotal}</Text>
+        {data.mandi ? (
+          <View style={{ borderWidth: 0.75, borderColor: "#cbd5e1", borderRadius: 3, padding: 10, marginBottom: 10 }}>
+            <Text style={{ fontWeight: "bold", fontSize: 9, marginBottom: 4 }}>MANDI SETTLEMENT DETAILS</Text>
+            <Text>Commodity: {data.mandi.commodity}</Text>
+            <Text>
+              Bags: {data.mandi.bagsCount} | Gross: {data.mandi.grossWeightKg} kg | Tare: {data.mandi.tareWeightKg} kg | Net: {data.mandi.netWeightKg} kg
+            </Text>
+            <Text style={{ marginTop: 2 }}>
+              Rate per Quintal: Rs. {data.mandi.ratePerQuintal} | Gross Value: Rs. {data.mandi.grossValue}
+            </Text>
+            <Text style={{ marginTop: 2 }}>
+              Less Hamali: Rs. {data.mandi.hamaliCharge} | Less Tulai: Rs. {data.mandi.tulaiCharge} | Commission ({data.mandi.commissionPct}%): Rs. {data.mandi.commissionAmount}
+            </Text>
+            <Text style={{ fontWeight: "bold", marginTop: 4 }}>
+              Net Payable: Rs. {data.mandi.netPayable}
+            </Text>
           </View>
-        ))}
+        ) : (
+          <>
+            <View style={styles.tableHeader}>
+              <Text style={{ width: "36%" }}>Description</Text>
+              <Text style={{ width: "10%" }}>HSN</Text>
+              <Text style={{ width: "10%", textAlign: "right" }}>Qty</Text>
+              <Text style={{ width: "14%", textAlign: "right" }}>Rate (Rs.)</Text>
+              <Text style={{ width: "10%", textAlign: "right" }}>Tax %</Text>
+              <Text style={{ width: "20%", textAlign: "right" }}>Line Total (Rs.)</Text>
+            </View>
+            {data.lines.map((l, idx) => (
+              <View key={idx} style={styles.tableRow}>
+                <Text style={{ width: "36%" }}>{l.description}</Text>
+                <Text style={{ width: "10%" }}>{l.hsnSac ?? "—"}</Text>
+                <Text style={{ width: "10%", textAlign: "right" }}>{l.qty} {l.unit}</Text>
+                <Text style={{ width: "14%", textAlign: "right" }}>{l.rate}</Text>
+                <Text style={{ width: "10%", textAlign: "right" }}>{l.taxRate}%</Text>
+                <Text style={{ width: "20%", textAlign: "right" }}>{l.lineTotal}</Text>
+              </View>
+            ))}
+          </>
+        )}
 
         <View style={styles.totalsBox}>
           <View style={styles.totalRow}>
             <Text>Subtotal</Text>
             <Text>Rs. {data.subtotal}</Text>
           </View>
-          {Number(data.discountTotal) > 0 && (
+          {compareMoney(data.discountTotal, "0.00") > 0 && (
             <View style={styles.totalRow}>
               <Text>Discount</Text>
               <Text>-Rs. {data.discountTotal}</Text>
             </View>
           )}
-          {Number(data.cgstTotal) > 0 && (
+          {compareMoney(data.cgstTotal, "0.00") > 0 && (
             <View style={styles.totalRow}>
               <Text>CGST</Text>
               <Text>Rs. {data.cgstTotal}</Text>
             </View>
           )}
-          {Number(data.sgstTotal) > 0 && (
+          {compareMoney(data.sgstTotal, "0.00") > 0 && (
             <View style={styles.totalRow}>
               <Text>SGST</Text>
               <Text>Rs. {data.sgstTotal}</Text>
             </View>
           )}
-          {Number(data.igstTotal) > 0 && (
+          {compareMoney(data.igstTotal, "0.00") > 0 && (
             <View style={styles.totalRow}>
               <Text>IGST</Text>
               <Text>Rs. {data.igstTotal}</Text>
             </View>
           )}
-          {Number(data.roundOff) !== 0 && (
+          {compareMoney(data.roundOff, "0.00") !== 0 && (
             <View style={styles.totalRow}>
               <Text>Round Off</Text>
               <Text>Rs. {data.roundOff}</Text>
@@ -464,29 +565,51 @@ export async function renderInvoicePdfBuffer(data: PdfInvoiceData): Promise<Buff
         )}
 
         <View style={styles.footer}>
-          <View style={{ width: "62%" }}>
-            <Text style={{ fontSize: 8, fontWeight: "bold", color: "#0f766e" }}>
-              Quantum-Safe Authenticity Seal (NIST FIPS 204)
-            </Text>
-            <Text style={{ fontSize: 7, color: "#475569", marginTop: 2 }}>
-              Signed with Hybrid Ed25519 + ML-DSA-65 • Fingerprint: {data.sigFingerprint}
-            </Text>
-            <Text style={{ fontSize: 7, color: "#475569", marginTop: 1 }}>
-              Verify: {data.verifyUrl}
-            </Text>
-          </View>
-          <View style={{ flexDirection: "row", gap: 8 }}>
-            {upiQr && (
-              <View style={{ alignItems: "center" }}>
-                <Image src={upiQr} style={styles.qrImg} />
-                <Text style={{ fontSize: 6.5 }}>Scan to Pay UPI</Text>
-              </View>
-            )}
-            <View style={{ alignItems: "center" }}>
-              <Image src={verifyQr} style={styles.qrImg} />
-              <Text style={{ fontSize: 6.5 }}>Verify PQC Sig</Text>
+          {isCancelled ? (
+            <View style={{ width: "100%" }}>
+              <Text style={{ fontSize: 8.5, fontWeight: "bold", color: "#991b1b" }}>
+                CANCELLED — SIGNATURE REVOKED
+              </Text>
+              <Text style={{ fontSize: 7, color: "#7f1d1d", marginTop: 2 }}>
+                This document has been voided by the issuer. Payment QR and verification seal are disabled.
+              </Text>
             </View>
-          </View>
+          ) : verifyQr ? (
+            <>
+              <View style={{ width: "62%" }}>
+                <Text style={{ fontSize: 8, fontWeight: "bold", color: "#0f766e" }}>
+                  Quantum-Safe Authenticity Seal (NIST FIPS 204)
+                </Text>
+                <Text style={{ fontSize: 7, color: "#475569", marginTop: 2 }}>
+                  Signed with Hybrid Ed25519 + ML-DSA-65 • Fingerprint: {data.sigFingerprint}
+                </Text>
+                <Text style={{ fontSize: 7, color: "#475569", marginTop: 1 }}>
+                  Verify: {data.verifyUrl}
+                </Text>
+              </View>
+              <View style={{ flexDirection: "row", gap: 8 }}>
+                {upiQr && (
+                  <View style={{ alignItems: "center" }}>
+                    <Image src={upiQr} style={styles.qrImg} />
+                    <Text style={{ fontSize: 6.5 }}>Scan to Pay UPI</Text>
+                  </View>
+                )}
+                <View style={{ alignItems: "center" }}>
+                  <Image src={verifyQr} style={styles.qrImg} />
+                  <Text style={{ fontSize: 6.5 }}>Verify PQC Sig</Text>
+                </View>
+              </View>
+            </>
+          ) : (
+            <View style={{ width: "100%" }}>
+              <Text style={{ fontSize: 8, fontWeight: "bold", color: "#92400e" }}>
+                UNSIGNED DRAFT — NOT FINALIZED
+              </Text>
+              <Text style={{ fontSize: 7, color: "#78350f", marginTop: 2 }}>
+                Finalize this document to issue a payment QR and Hybrid Ed25519 + ML-DSA-65 seal.
+              </Text>
+            </View>
+          )}
         </View>
       </Page>
     </Document>
@@ -496,13 +619,20 @@ export async function renderInvoicePdfBuffer(data: PdfInvoiceData): Promise<Buff
 
 export async function renderLr3CopyPdfBuffer(data: PdfLrData): Promise<Buffer> {
   ensureFontsRegistered();
-  const verifyQr = await makeQr(data.verifyUrl);
+  const isCancelled = data.status === "CANCELLED";
+  const isSigned =
+    !isCancelled &&
+    (data.isSigned ?? (data.docId !== "DRAFT" && data.sigFingerprint !== "unsigned"));
+  const verifyQr = isSigned ? await makeQr(data.verifyUrl) : null;
   const copies = ["CONSIGNOR COPY", "CONSIGNEE COPY", "DRIVER / OFFICE COPY"];
 
   const doc = (
     <Document>
       {copies.map((copyLabel) => (
         <Page key={copyLabel} size="A4" style={styles.pageA4}>
+          {isCancelled && (
+            <Text style={styles.cancelledBanner}>CANCELLED — CONSIGNMENT VOID</Text>
+          )}
           <View style={styles.headerRow}>
             <View>
               <Text style={styles.title}>{data.tenantName}</Text>
@@ -510,7 +640,7 @@ export async function renderLr3CopyPdfBuffer(data: PdfLrData): Promise<Buffer> {
               {data.tenantPhone && <Text style={styles.subtitle}>Ph: {data.tenantPhone}</Text>}
             </View>
             <View style={{ alignItems: "flex-end", gap: 3 }}>
-              <Text style={styles.lrCopyBadge}>{copyLabel}</Text>
+              <Text style={[styles.lrCopyBadge, isCancelled ? { backgroundColor: "#991b1b" } : {}]}>{copyLabel}</Text>
               <Text style={{ fontSize: 11, fontWeight: "bold" }}>LR / BILTY: {data.lrNumber}</Text>
               <Text style={styles.subtitle}>Date: {data.lrDate} • {data.paymentType}</Text>
             </View>
@@ -562,13 +692,32 @@ export async function renderLr3CopyPdfBuffer(data: PdfLrData): Promise<Buffer> {
           </View>
 
           <View style={styles.footer}>
-            <View>
-              <Text style={{ fontSize: 8, fontWeight: "bold", color: "#0f766e" }}>
-                PQC Verified Consignment Note ({data.sigFingerprint})
-              </Text>
-              <Text style={{ fontSize: 7, color: "#475569" }}>{data.verifyUrl}</Text>
-            </View>
-            <Image src={verifyQr} style={styles.qrImg} />
+            {isCancelled ? (
+              <View>
+                <Text style={{ fontSize: 8.5, fontWeight: "bold", color: "#991b1b" }}>
+                  CANCELLED — SIGNATURE REVOKED
+                </Text>
+                <Text style={{ fontSize: 7, color: "#7f1d1d" }}>
+                  This consignment note has been cancelled by the issuer.
+                </Text>
+              </View>
+            ) : verifyQr ? (
+              <>
+                <View>
+                  <Text style={{ fontSize: 8, fontWeight: "bold", color: "#0f766e" }}>
+                    PQC Verified Consignment Note ({data.sigFingerprint})
+                  </Text>
+                  <Text style={{ fontSize: 7, color: "#475569" }}>{data.verifyUrl}</Text>
+                </View>
+                <Image src={verifyQr} style={styles.qrImg} />
+              </>
+            ) : (
+              <View>
+                <Text style={{ fontSize: 8, fontWeight: "bold", color: "#92400e" }}>
+                  UNSIGNED CONSIGNMENT NOTE
+                </Text>
+              </View>
+            )}
           </View>
         </Page>
       ))}

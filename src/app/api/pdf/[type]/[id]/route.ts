@@ -132,10 +132,15 @@ export async function GET(
         }
       }
 
+      const isCancelled = inv.status === "CANCELLED" || Boolean(sig?.revokedAt);
+      const isSigned = !isCancelled && Boolean(inv.docSignatureId && sig);
+
       const pdf = await renderInvoicePdfBuffer({
         docId,
         verifyUrl: inv.docSignatureId ? `${env.APP_URL}/verify/${inv.docSignatureId}` : `${env.APP_URL}/billing`,
         template: effectiveTemplate,
+        status: isCancelled ? "CANCELLED" : inv.status,
+        isSigned,
         tenantName: profile?.tradeName ?? profile?.legalName ?? "OBAF Tenant",
         tenantLegalName: profile?.legalName ?? "OBAF Tenant",
         tenantAddress: [profile?.addressLine, profile?.city, profile?.state, profile?.pincode].filter(Boolean).join(", "),
@@ -259,9 +264,14 @@ export async function GET(
         : [];
       const docId = lr.docSignatureId ?? "DRAFT";
 
+      const isCancelled = lr.status === "CANCELLED" || Boolean(sig?.revokedAt);
+      const isSigned = !isCancelled && Boolean(lr.docSignatureId && sig);
+
       const pdf = await renderLr3CopyPdfBuffer({
         docId,
         verifyUrl: lr.docSignatureId ? `${env.APP_URL}/verify/${lr.docSignatureId}` : `${env.APP_URL}/logistics`,
+        status: isCancelled ? "CANCELLED" : lr.status,
+        isSigned,
         tenantName: profile?.legalName ?? "OBAF Transport",
         tenantAddress: [profile?.addressLine, profile?.city, profile?.state].filter(Boolean).join(", "),
         tenantPhone: profile?.phone ?? null,

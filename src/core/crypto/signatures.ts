@@ -42,16 +42,25 @@ export function verifyHybrid(
   pub: HybridSigningPublicKey,
   provider: PqcCryptoProvider = getActiveCryptoProvider(),
 ): boolean {
-  if (!signature || signature.v !== 1 || signature.alg !== "hybrid-ed25519-mldsa65") {
+  if (
+    !signature ||
+    signature.v !== 1 ||
+    signature.alg !== "hybrid-ed25519-mldsa65" ||
+    typeof signature.sigClassical !== "string" ||
+    typeof signature.sigPqc !== "string"
+  ) {
     return false;
   }
-  const bytes = toBytes(payload);
-  const sigClassical = new Uint8Array(Buffer.from(signature.sigClassical, "base64"));
-  const sigPqc = new Uint8Array(Buffer.from(signature.sigPqc, "base64"));
-
-  const classicalOk = provider.ed25519Verify(pub.ed25519Pub, bytes, sigClassical);
-  const pqcOk = provider.mlDsa65Verify(pub.mldsa65Pub, bytes, sigPqc);
-  return classicalOk && pqcOk;
+  try {
+    const bytes = toBytes(payload);
+    const sigClassical = new Uint8Array(Buffer.from(signature.sigClassical, "base64"));
+    const sigPqc = new Uint8Array(Buffer.from(signature.sigPqc, "base64"));
+    const classicalOk = provider.ed25519Verify(pub.ed25519Pub, bytes, sigClassical);
+    const pqcOk = provider.mlDsa65Verify(pub.mldsa65Pub, bytes, sigPqc);
+    return classicalOk && pqcOk;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -78,11 +87,20 @@ export function verifySlhAnchor(
   pub: SlhDsaPublicKey,
   provider: PqcCryptoProvider = getActiveCryptoProvider(),
 ): boolean {
-  if (!anchor || anchor.v !== 1 || anchor.alg !== "slh-dsa-sha2-128s") {
+  if (
+    !anchor ||
+    anchor.v !== 1 ||
+    anchor.alg !== "slh-dsa-sha2-128s" ||
+    typeof anchor.sigPqc !== "string"
+  ) {
     return false;
   }
-  const sig = new Uint8Array(Buffer.from(anchor.sigPqc, "base64"));
-  return provider.slhDsa128sVerify(pub.publicKey, toBytes(payload), sig);
+  try {
+    const sig = new Uint8Array(Buffer.from(anchor.sigPqc, "base64"));
+    return provider.slhDsa128sVerify(pub.publicKey, toBytes(payload), sig);
+  } catch {
+    return false;
+  }
 }
 
 /**

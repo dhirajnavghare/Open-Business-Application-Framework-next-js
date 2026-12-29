@@ -18,9 +18,13 @@ export function CardHeader({ className, ...props }: React.HTMLAttributes<HTMLDiv
   return <div className={cn("flex flex-col space-y-1 p-5", className)} {...props} />;
 }
 
-export function CardTitle({ className, ...props }: React.HTMLAttributes<HTMLHeadingElement>) {
+export function CardTitle({
+  as: Comp = "h3",
+  className,
+  ...props
+}: React.HTMLAttributes<HTMLHeadingElement> & { as?: "h1" | "h2" | "h3" }) {
   return (
-    <h3
+    <Comp
       className={cn("text-base font-semibold tracking-tight text-slate-900", className)}
       {...props}
     />
@@ -83,9 +87,14 @@ export function TableRow({ className, ...props }: React.HTMLAttributes<HTMLTable
   return <tr className={cn("hover:bg-slate-50/70 transition-colors", className)} {...props} />;
 }
 
-export function TableHead({ className, ...props }: React.ThHTMLAttributes<HTMLTableCellElement>) {
+export function TableHead({
+  className,
+  scope = "col",
+  ...props
+}: React.ThHTMLAttributes<HTMLTableCellElement>) {
   return (
     <th
+      scope={scope}
       className={cn(
         "h-11 px-3.5 text-left align-middle text-xs font-semibold uppercase tracking-wide text-slate-600 whitespace-nowrap",
         className,

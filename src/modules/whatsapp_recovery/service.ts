@@ -56,7 +56,7 @@ export async function dispatchReminderRecord(params: {
     partyName: params.partyName,
     refNumber: params.refNumber,
     amountDue: normalizedAmt,
-    daysOverdue: Math.max(0, params.daysOverdue),
+    daysOverdue: params.daysOverdue,
     upiLink,
   });
 

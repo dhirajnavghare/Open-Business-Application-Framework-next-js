@@ -12,8 +12,10 @@ import {
   modUnitsItems,
   modUnitsMeterReadings,
   tenantModules,
+  tenants,
 } from "@/db/schema";
 import { requireActionContext } from "@/core/security/guard";
+import { emitHook } from "@/core/hooks/registry";
 import { dispatchTenantWebhooks } from "@/core/webhooks/dispatcher";
 import { appendAuditLog } from "@/core/audit/chain";
 import {
@@ -186,7 +188,8 @@ export async function releaseUnitHoldAction(rawBookingId: string) {
   const bookingId = uuidSchema.parse(rawBookingId);
 
   await db.transaction(async (tx) => {
-    // Read unitId non-locking first, then lock unit BEFORE booking to match reserveUnitAtomically (prevents AB-BA deadlock)
+    // Canonical lock order: lock parent tenants row first to avoid AB-BA deadlocks with appendAuditLog
+    await tx.select({ id: tenants.id }).from(tenants).where(eq(tenants.id, ctx.tenantId)).limit(1).for("update");
     const [peek] = await tx
       .select({ unitId: modUnitsBookings.unitId })
       .from(modUnitsBookings)
@@ -248,6 +251,143 @@ export async function releaseUnitHoldAction(rawBookingId: string) {
   });
   revalidatePath("/units");
   return { ok: true };
+}
+
+export async function confirmUnitHoldAction(rawBookingId: string) {
+  const ctx = await requireActionContext({
+    moduleKey: "booking_units",
+    permission: "write",
+    rateLimitBucket: "units:confirm",
+  });
+  const bookingId = uuidSchema.parse(rawBookingId);
+
+  const res = await db.transaction(async (tx) => {
+    await tx.select({ id: tenants.id }).from(tenants).where(eq(tenants.id, ctx.tenantId)).limit(1).for("update");
+    const [peek] = await tx
+      .select({ unitId: modUnitsBookings.unitId })
+      .from(modUnitsBookings)
+      .where(and(eq(modUnitsBookings.id, bookingId), eq(modUnitsBookings.tenantId, ctx.tenantId)))
+      .limit(1);
+    if (!peek) throw new Error("Booking not found.");
+
+    const [unit] = await tx
+      .select()
+      .from(modUnitsItems)
+      .where(and(eq(modUnitsItems.id, peek.unitId), eq(modUnitsItems.tenantId, ctx.tenantId)))
+      .limit(1)
+      .for("update");
+    if (!unit) throw new Error("Unit not found.");
+
+    const [bkg] = await tx
+      .select()
+      .from(modUnitsBookings)
+      .where(and(eq(modUnitsBookings.id, bookingId), eq(modUnitsBookings.tenantId, ctx.tenantId)))
+      .limit(1)
+      .for("update");
+    if (!bkg) throw new Error("Booking not found.");
+    if (bkg.status !== "HELD") {
+      throw new Error(`Only HELD bookings can be confirmed (current status: "${bkg.status}").`);
+    }
+    if (bkg.holdExpiresAt && new Date(bkg.holdExpiresAt).getTime() < Date.now()) {
+      await tx
+        .update(modUnitsBookings)
+        .set({ status: "EXPIRED", updatedAt: new Date() })
+        .where(eq(modUnitsBookings.id, bkg.id));
+      await tx
+        .update(modUnitsItems)
+        .set({ status: "AVAILABLE", updatedAt: new Date() })
+        .where(and(eq(modUnitsItems.id, unit.id), eq(modUnitsItems.tenantId, ctx.tenantId)));
+      await appendAuditLog(
+        {
+          tenantId: ctx.tenantId,
+          actorUserId: ctx.userId,
+          actorRole: ctx.tenantRole,
+          action: "booking.hold_expired",
+          resourceType: "mod_units_booking",
+          resourceId: bkg.id,
+          ipAddress: ctx.ipAddress,
+          userAgent: ctx.userAgent,
+          payload: { bookingNumber: bkg.bookingNumber, unitCode: unit.code },
+        },
+        tx,
+      );
+      // Return normally so the EXPIRED/AVAILABLE updates COMMIT rather than rolling back!
+      return { ok: false as const, expired: true as const, unitCode: unit.code };
+    }
+
+    const nextUnitStatus = bkg.bookingType === "PLOT_SALE" ? "SOLD" : "OCCUPIED";
+    const now = new Date();
+    await tx
+      .update(modUnitsBookings)
+      .set({ status: "CONFIRMED", holdExpiresAt: null, updatedAt: now })
+      .where(eq(modUnitsBookings.id, bkg.id));
+    await tx
+      .update(modUnitsItems)
+      .set({ status: nextUnitStatus, updatedAt: now })
+      .where(and(eq(modUnitsItems.id, unit.id), eq(modUnitsItems.tenantId, ctx.tenantId)));
+
+    await emitHook(
+      "booking.confirmed",
+      {
+        tenantId: ctx.tenantId,
+        bookingId: bkg.id,
+        bookingNumber: bkg.bookingNumber,
+        unitId: unit.id,
+        partyId: bkg.partyId,
+        amount: bkg.amount,
+        actorUserId: ctx.userId,
+      },
+      tx,
+    );
+
+    await appendAuditLog(
+      {
+        tenantId: ctx.tenantId,
+        actorUserId: ctx.userId,
+        actorRole: ctx.tenantRole,
+        action: "booking.hold_confirmed",
+        resourceType: "mod_units_booking",
+        resourceId: bkg.id,
+        ipAddress: ctx.ipAddress,
+        userAgent: ctx.userAgent,
+        payload: { bookingNumber: bkg.bookingNumber, unitCode: unit.code, nextUnitStatus },
+      },
+      tx,
+    );
+
+    return {
+      ok: true as const,
+      expired: false as const,
+      bookingId: bkg.id,
+      bookingNumber: bkg.bookingNumber,
+      unitId: unit.id,
+      partyId: bkg.partyId,
+      amount: bkg.amount,
+      nextUnitStatus,
+    };
+  });
+
+  if (!res.ok && res.expired) {
+    revalidatePath("/units");
+    throw new Error(`Hold on ${res.unitCode} has expired and was released. Please create a new booking.`);
+  }
+
+  await dispatchTenantWebhooks({
+    tenantId: ctx.tenantId,
+    eventType: "booking.confirmed",
+    payload: {
+      bookingId: res.bookingId,
+      bookingNumber: res.bookingNumber,
+      unitId: res.unitId,
+      partyId: res.partyId,
+      amount: res.amount,
+    },
+  }).catch((err) => {
+    logger.error({ err, tenantId: ctx.tenantId, bookingId: res.bookingId }, "Webhook dispatch failed after hold confirm");
+  });
+
+  revalidatePath("/units");
+  return res;
 }
 
 const meterSchema = z

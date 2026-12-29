@@ -56,9 +56,9 @@ export default async function PlatformAdminLayout({
             </Badge>
             <Link
               href="/dashboard"
-              className="inline-flex items-center gap-1 rounded-md border border-slate-700 px-2.5 py-1 text-xs text-slate-200 hover:bg-slate-800"
+              className="inline-flex min-h-9 sm:min-h-8 items-center gap-1 rounded-md border border-slate-700 px-2.5 py-1 text-xs text-slate-200 hover:bg-slate-800"
             >
-              <ArrowLeft className="h-3 w-3" /> App
+              <ArrowLeft className="h-3 w-3" aria-hidden="true" /> App
             </Link>
           </div>
         </div>
@@ -67,14 +67,14 @@ export default async function PlatformAdminLayout({
           className="flex items-center gap-1 overflow-x-auto border-t border-slate-800 px-4 py-2 md:hidden"
           aria-label="Mobile Platform Admin navigation"
         >
-          <Link href="/platform-admin" className="inline-flex shrink-0 items-center gap-1 rounded-md bg-white/5 px-2.5 py-1 text-xs text-slate-200">
-            <Building2 className="h-3.5 w-3.5" /> Tenants
+          <Link href="/platform-admin" className="inline-flex min-h-9 shrink-0 items-center gap-1 rounded-md bg-white/5 px-2.5 py-1 text-xs text-slate-200">
+            <Building2 className="h-3.5 w-3.5" aria-hidden="true" /> Tenants
           </Link>
-          <Link href="/platform-admin/tenants/new" className="inline-flex shrink-0 items-center gap-1 rounded-md bg-white/5 px-2.5 py-1 text-xs text-slate-200">
-            <PlusCircle className="h-3.5 w-3.5" /> Provision
+          <Link href="/platform-admin/tenants/new" className="inline-flex min-h-9 shrink-0 items-center gap-1 rounded-md bg-white/5 px-2.5 py-1 text-xs text-slate-200">
+            <PlusCircle className="h-3.5 w-3.5" aria-hidden="true" /> Provision
           </Link>
-          <Link href="/platform-admin/security" className="inline-flex shrink-0 items-center gap-1 rounded-md bg-teal-900/50 px-2.5 py-1 text-xs text-teal-200">
-            <ShieldCheck className="h-3.5 w-3.5" /> Security & PQC
+          <Link href="/platform-admin/security" className="inline-flex min-h-9 shrink-0 items-center gap-1 rounded-md bg-teal-900/50 px-2.5 py-1 text-xs text-teal-200">
+            <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" /> Security & PQC
           </Link>
         </nav>
       </header>

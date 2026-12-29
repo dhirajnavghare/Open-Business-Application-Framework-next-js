@@ -31,9 +31,9 @@ let bootstrapPromise: Promise<BootstrapResult> | null = null;
  * Production-safe, idempotent startup bootstrap (runs under `GET_LOCK` on a single connection
  * so it works even when `DB_POOL_MAX=1` and never races across workers):
  * - Registers platform PQC key metadata and updates `core_platform_state`
- * - Upserts the 12 built-in Industry Presets
+ * - Upserts all built-in Industry Presets (keeping template fields synchronized on upgrade)
  * - Creates the initial `platform_admin` account ONLY when BOTH `SEED_ADMIN_EMAIL` and
- *   `SEED_ADMIN_PASSWORD` (>= 8 chars) are explicitly set AND no `platform_admin` exists yet.
+ *   `SEED_ADMIN_PASSWORD` (>= 12 chars) are explicitly set AND no `platform_admin` exists yet.
  * - Never creates demo tenants or falls back to default passwords.
  */
 export async function runAutoBootstrap(cryptoProviderName: string): Promise<BootstrapResult> {
@@ -106,9 +106,17 @@ export async function runAutoBootstrap(cryptoProviderName: string): Promise<Boot
           .onDuplicateKeyUpdate({
             set: {
               name: p.name,
+              category: p.category,
               description: p.description,
               modulesJson: p.modules,
               terminologyJson: p.terminology,
+              defaultPoliciesJson: p.defaultPolicies as Record<string, Record<string, unknown>>,
+              customFieldsJson: p.customFields,
+              defaultPrintTemplate: p.defaultPrintTemplate,
+              defaultLandingPath: p.defaultLandingPath,
+              taxMode: p.taxMode,
+              primaryColor: p.primaryColor,
+              accentColor: p.accentColor,
             },
           });
       }

@@ -22,7 +22,7 @@ Happens when the build command only generated `public/sw.js` instead of running 
 Verify:
 1. `AUTO_MIGRATE` is **not** set to `false` or `0` (it defaults to enabled).
 2. `MYSQL_HOST`, `MYSQL_PORT`, `MYSQL_USER`, `MYSQL_PASSWORD`, and `MYSQL_DATABASE` are all set in `.env` (leave `MYSQL_PORT=3306` or empty for default `3306`; avoid invalid strings).
-3. The application actually booted and received a request (or started `instrumentation.ts`). Check `/api/health` — it reports DB connectivity and migration status.
+3. The application actually booted and received a request (or started `instrumentation.ts`). Check `/api/health` (returns `{ "status": "ok", "timestamp": "..." }`) and inspect server logs for database connectivity or migration status.
 4. For manual execution over SSH:
    ```bash
    pnpm db:migrate
@@ -33,7 +33,7 @@ Verify:
 `runAutoBootstrap()` creates the initial `platform_admin` account **only** when all four conditions hold:
 1. `AUTO_BOOTSTRAP` is not `false` or `0`.
 2. **Zero** `platform_admin` users exist in `user`.
-3. **Both** `SEED_ADMIN_EMAIL` (valid email format) and `SEED_ADMIN_PASSWORD` (at least 8 characters) are set.
+3. **Both** `SEED_ADMIN_EMAIL` (valid email format) and `SEED_ADMIN_PASSWORD` (at least 12 characters) are set.
 4. No existing non-admin user already owns `SEED_ADMIN_EMAIL`.
 
 Check startup logs for `adminSkippedReason` or run `pnpm db:seed` manually in development.

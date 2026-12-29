@@ -2,13 +2,26 @@ import Link from "next/link";
 import { redirect } from "next/navigation";
 import { count, eq } from "drizzle-orm";
 import {
+  AlertTriangle,
   ArrowRight,
   Boxes,
+  CalendarDays,
+  CheckCircle2,
+  Droplets,
+  Factory,
   Globe,
+  Hammer,
+  Handshake,
+  Info,
   LayoutGrid,
   MessageCircleMore,
   Plus,
   ReceiptIndianRupee,
+  Scale,
+  ShieldAlert,
+  Stethoscope,
+  Sun,
+  TrendingUp,
   Truck,
 } from "lucide-react";
 import { db } from "@/db";
@@ -17,8 +30,10 @@ import { requireAuthenticatedTenant } from "@/core/security/guard";
 import { INDUSTRY_PRESETS } from "@/core/config/presets";
 import { resolveEffectiveLandingPath, translateTerm } from "@/core/config/tenant-blueprint";
 import { MODULE_MANIFESTS, type ModuleKey } from "@/core/config/modules";
+import { getWorkspacePulseData } from "@/core/insights/pulse";
 import { WorkspaceShell } from "@/components/shell/workspace-shell";
 import { Badge, Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { compareMoney, formatINR } from "@/lib/decimal";
 import { getContrastForeground } from "@/lib/utils";
 
 export const instant = false;
@@ -30,15 +45,15 @@ const ICONS: Record<ModuleKey, React.ComponentType<{ className?: string }>> = {
   logistics_lr: Truck,
   whatsapp_recovery: MessageCircleMore,
   client_portal: Globe,
-  vertical_dalali: Truck,
-  warehouse_gate: Boxes,
-  rmc_supply: Truck,
-  clinic_ipd: Globe,
-  events_catering: LayoutGrid,
-  route_deposits: Boxes,
-  solar_pipeline: LayoutGrid,
-  agro_mill: Boxes,
-  jewellery_ledger: ReceiptIndianRupee,
+  vertical_dalali: Handshake,
+  warehouse_gate: ShieldAlert,
+  rmc_supply: Hammer,
+  clinic_ipd: Stethoscope,
+  events_catering: CalendarDays,
+  route_deposits: Droplets,
+  solar_pipeline: Sun,
+  agro_mill: Factory,
+  jewellery_ledger: Scale,
 };
 
 const FRIENDLY_MODULE_SUB: Record<ModuleKey, string> = {
@@ -81,22 +96,19 @@ export default async function DashboardPage() {
     redirect(effectiveLanding);
   }
 
-  const [partyCountRow] = await db
-    .select({ value: count() })
-    .from(coreParties)
-    .where(eq(coreParties.tenantId, ctx.tenantId));
+  const [partyCountRow, ledgerCountRow, invoiceCountRow, pulse] = await Promise.all([
+    db.select({ value: count() }).from(coreParties).where(eq(coreParties.tenantId, ctx.tenantId)).then((r) => r[0]),
+    db.select({ value: count() }).from(coreLedgerEntries).where(eq(coreLedgerEntries.tenantId, ctx.tenantId)).then((r) => r[0]),
+    blueprint.enabledModules.includes("billing")
+      ? db.select({ value: count() }).from(modBillingInvoices).where(eq(modBillingInvoices.tenantId, ctx.tenantId)).then((r) => r[0])
+      : Promise.resolve({ value: 0 }),
+    getWorkspacePulseData(ctx.tenantId, blueprint.enabledModules),
+  ]);
 
-  const [ledgerCountRow] = await db
-    .select({ value: count() })
-    .from(coreLedgerEntries)
-    .where(eq(coreLedgerEntries.tenantId, ctx.tenantId));
-
-  const [invoiceCountRow] = blueprint.enabledModules.includes("billing")
-    ? await db
-        .select({ value: count() })
-        .from(modBillingInvoices)
-        .where(eq(modBillingInvoices.tenantId, ctx.tenantId))
-    : [{ value: 0 }];
+  const maxBucketAmount = Math.max(
+    1,
+    ...pulse.buckets.map((b) => Number(b.amount)),
+  );
 
   const t = (k: string, fb: string) => translateTerm(blueprint.profile.terminology, k, fb);
   const presetName =
@@ -157,20 +169,131 @@ export default async function DashboardPage() {
           </Card>
         </div>
 
+        {blueprint.enabledModules.includes("billing") && (
+          <section aria-labelledby="pulse-heading" className="grid gap-4 lg:grid-cols-3">
+            <Card className="lg:col-span-2">
+              <CardHeader className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                <div>
+                  <CardTitle id="pulse-heading" as="h2" className="flex items-center gap-2">
+                    <TrendingUp className="h-4 w-4 text-teal-700" aria-hidden="true" />
+                    30-Day Cashflow &amp; Receivables Aging
+                  </CardTitle>
+                  <CardDescription>
+                    Live BigInt totals from finalized bills (drafts &amp; cancelled excluded)
+                  </CardDescription>
+                </div>
+                <Badge variant={pulse.collectionRatePct >= 75 ? "success" : "warning"}>
+                  {pulse.collectionRatePct}% collected
+                </Badge>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
+                    <div className="text-xs text-slate-600">Billed (30d)</div>
+                    <div className="mt-0.5 text-lg font-bold text-slate-900 tabular-nums">{formatINR(pulse.billed30d)}</div>
+                  </div>
+                  <div className="rounded-lg border border-emerald-200 bg-emerald-50/60 p-3">
+                    <div className="text-xs text-emerald-900">Collected (30d)</div>
+                    <div className="mt-0.5 text-lg font-bold text-emerald-800 tabular-nums">{formatINR(pulse.collected30d)}</div>
+                  </div>
+                  <div className="rounded-lg border border-amber-200 bg-amber-50/60 p-3">
+                    <div className="text-xs text-amber-900">Open Receivables</div>
+                    <div className="mt-0.5 text-lg font-bold text-amber-900 tabular-nums">{formatINR(pulse.outstandingTotal)}</div>
+                  </div>
+                </div>
+
+                <div className="space-y-2" role="img" aria-label={`Receivables aging across 5 buckets totaling ${formatINR(pulse.outstandingTotal)}`}>
+                  {pulse.buckets.map((bucket) => {
+                    const pct =
+                      compareMoney(bucket.amount, "0.00") > 0
+                        ? Math.max(4, Math.round((Number(bucket.amount) / maxBucketAmount) * 100))
+                        : 0;
+                    const barColor =
+                      bucket.key === "30_PLUS"
+                        ? "bg-red-600"
+                        : bucket.key === "16_30" || bucket.key === "8_15"
+                          ? "bg-amber-500"
+                          : bucket.key === "0_7"
+                            ? "bg-sky-600"
+                            : "bg-teal-600";
+                    return (
+                      <div key={bucket.key} className="grid grid-cols-12 items-center gap-2 text-xs">
+                        <span className="col-span-4 truncate font-medium text-slate-700 sm:col-span-3">
+                          {bucket.label}
+                        </span>
+                        <div className="col-span-4 h-2.5 overflow-hidden rounded-full bg-slate-100 sm:col-span-6">
+                          {pct > 0 && (
+                            <div className={`h-full rounded-full ${barColor}`} style={{ width: `${pct}%` }} />
+                          )}
+                        </div>
+                        <span className="col-span-4 text-right font-mono text-slate-800 tabular-nums sm:col-span-3">
+                          {formatINR(bucket.amount)} ({bucket.count})
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardHeader>
+                <CardTitle as="h2">Needs Attention Today</CardTitle>
+                <CardDescription>Actionable checks across your enabled modules</CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-2.5">
+                {pulse.alerts.length === 0 ? (
+                  <div className="flex items-start gap-2.5 rounded-xl border border-emerald-200 bg-emerald-50/70 p-3 text-sm text-emerald-900">
+                    <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700" aria-hidden="true" />
+                    <span>All caught up — zero overdue bills, expiring batches, or stalled deliveries.</span>
+                  </div>
+                ) : (
+                  pulse.alerts.map((al) => (
+                    <Link
+                      key={al.id}
+                      href={al.href}
+                      className={`block rounded-xl border p-3 transition hover:shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--obaf-primary)] ${
+                        al.tone === "danger"
+                          ? "border-red-200 bg-red-50/70 text-red-950"
+                          : al.tone === "warning"
+                            ? "border-amber-200 bg-amber-50/70 text-amber-950"
+                            : "border-teal-200 bg-teal-50/60 text-teal-950"
+                      }`}
+                    >
+                      <div className="flex items-center gap-2 text-sm font-semibold">
+                        {al.tone === "info" ? (
+                          <Info className="h-4 w-4 shrink-0 text-teal-700" aria-hidden="true" />
+                        ) : (
+                          <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
+                        )}
+                        <span>{al.title}</span>
+                      </div>
+                      <p className="mt-1 text-xs opacity-90">{al.detail}</p>
+                      <span className="mt-1.5 inline-flex items-center gap-1 text-xs font-semibold underline-offset-2 hover:underline">
+                        {al.actionLabel} <ArrowRight className="h-3 w-3" aria-hidden="true" />
+                      </span>
+                    </Link>
+                  ))
+                )}
+              </CardContent>
+            </Card>
+          </section>
+        )}
+
         <section aria-labelledby="quick-start-heading">
           <div className="mb-3 flex items-center justify-between gap-2">
             <div>
               <h2 id="quick-start-heading" className="text-lg font-bold text-slate-900">
                 What would you like to do?
               </h2>
-              <p className="text-sm text-slate-600">Pick a section below to start your daily work.</p>
+              <p className="text-sm text-slate-600">Pick a section below, or press <kbd className="rounded border border-slate-300 bg-white px-1 font-mono text-xs">⌘K</kbd> to jump anywhere.</p>
             </div>
             {blueprint.enabledModules.includes("billing") && (
               <Link
-                href="/billing"
+                href="/billing?tab=new"
                 className="hidden min-h-10 items-center gap-1.5 rounded-lg bg-[var(--obaf-primary)] px-4 py-2 text-sm font-medium text-[var(--obaf-primary-foreground)] shadow-xs hover:opacity-90 sm:inline-flex"
               >
-                <Plus className="h-4 w-4" aria-hidden="true" /> Open Billing
+                <Plus className="h-4 w-4" aria-hidden="true" /> New {t("invoice", "Invoice")}
               </Link>
             )}
           </div>

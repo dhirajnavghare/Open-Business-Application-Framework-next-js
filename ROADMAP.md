@@ -5,7 +5,7 @@ This roadmap tracks shipped capabilities separately from planned future work. Da
 ## Shipped (Current Codebase)
 - Core platform: 4-gate tenant/module isolation, dual-provider NIST FIPS 203/204/205 PQC engine, SHA3-256 audit chain, signed blueprint exports, custom fields, custom domains, quotas, signed webhooks, attachments, 2FA self-service (`/account`).
 - Deployment: Hostinger Shared/Cloud Web Hosting (`next start`, `DB_POOL_MAX=5`, embedded auto-migrations), Hostinger VPS Docker Compose (`standalone` + MySQL 8.4 + Caddy `X25519MLKEM768`), and dedicated `single_tenant` lock mode.
-- **15 toggleable modules** (`66` relational MariaDB/MySQL tables) and **41 industry presets** covering all 17 `EXECUTE NOW` apps and 22 `EXISTING OBAF` presets from the 46-App Master List.
+- **15 toggleable modules** (`66` relational MariaDB/MySQL tables) and **41 industry presets** spanning 16 business categories (all `EXECUTE NOW` apps and `EXISTING OBAF` presets from the 46-App Master List, excluding the 7 future 2027–2030 apps listed below).
 - Companion scripts: `scripts/lab-watcher.ts`, `scripts/weighbridge-bridge.ts`, `scripts/create-module.ts`, `scripts/rotate-keys.ts`, `scripts/verify-pqc-tls.sh`.
 
 ## Planned — Future Verticals (2027–2030)

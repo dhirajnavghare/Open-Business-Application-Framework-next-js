@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
+import React, { useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import {
@@ -23,11 +23,12 @@ import {
 import { Button } from "@/components/ui/button";
 import { Badge, Card, CardContent, CardDescription, CardHeader, CardTitle, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/card";
 import { Input, Label, Select, Textarea } from "@/components/ui/fields";
-import { EmptyState, InlineHint, SearchInput, TabBar } from "@/components/ui/ux";
+import { EmptyState, InlineHint, SearchInput, TabBar, useFocusTrap } from "@/components/ui/ux";
 import { formatINR } from "@/lib/decimal";
 import { formatDateShort } from "@/lib/utils";
 
 type InventoryProps = {
+  initialTab?: "stock" | "grn" | "movements" | "hamali" | "godowns" | "import";
   expiryAlertDays: number;
   enableHamaliRentLogs?: boolean;
   serverNowMs: number;
@@ -57,9 +58,11 @@ type InventoryProps = {
   }>;
   hamaliLogs: Array<{ id: string; workType: string; bagsOrPallets: string; rate: string; amount: string; logDate: Date | string; notes: string | null }>;
   items: Array<{ id: string; name: string; sku: string }>;
+  parties?: Array<{ id: string; name: string }>;
 };
 
 export function InventoryWorkspace({
+  initialTab = "stock",
   expiryAlertDays,
   enableHamaliRentLogs = true,
   serverNowMs,
@@ -68,9 +71,10 @@ export function InventoryWorkspace({
   movements,
   hamaliLogs,
   items,
+  parties = [],
 }: InventoryProps) {
   const router = useRouter();
-  const [tab, setTab] = useState<"stock" | "grn" | "movements" | "hamali" | "godowns" | "import">("stock");
+  const [tab, setTab] = useState<"stock" | "grn" | "movements" | "hamali" | "godowns" | "import">(initialTab);
   const [busy, setBusy] = useState(false);
 
   const [stockSearch, setStockSearch] = useState("");
@@ -82,16 +86,23 @@ export function InventoryWorkspace({
 
   const [itemId, setItemId] = useState(items[0]?.id ?? "");
   const [godownId, setGodownId] = useState(godowns[0]?.id ?? "");
+  const [grnPartyId, setGrnPartyId] = useState("");
   const [batchNo, setBatchNo] = useState("");
   const [expiry, setExpiry] = useState("");
   const [qty, setQty] = useState("100");
   const [cost, setCost] = useState("120");
+  const [dispatchTarget, setDispatchTarget] = useState<{ id: string; label: string; max: string } | null>(null);
+  const [dispatchQty, setDispatchQty] = useState("1");
+  const [dispatchNotes, setDispatchNotes] = useState("");
 
   const [hType, setHType] = useState<"LOADING" | "UNLOADING" | "STACKING" | "PALLET_RENT">("UNLOADING");
   const [hQty, setHQty] = useState("50");
   const [hRate, setHRate] = useState("12");
 
   const [csvText, setCsvText] = useState("");
+  const csvFileInputRef = useRef<HTMLInputElement>(null);
+  const dispatchDialogRef = useRef<HTMLDivElement>(null);
+  useFocusTrap(Boolean(dispatchTarget), dispatchDialogRef, () => setDispatchTarget(null), undefined, !busy);
 
   const now = serverNowMs;
   const expiringCount = batches.filter((b) => {
@@ -138,6 +149,7 @@ export function InventoryWorkspace({
       const res = await recordGrnInwardAction({
         itemId,
         godownId,
+        partyId: grnPartyId || null,
         batchNumber: batchNo.trim(),
         expiryDate: expiry,
         qty: Number(qty),
@@ -145,6 +157,7 @@ export function InventoryWorkspace({
       });
       toast.success(`Stock received (${res.grnNo}). New balance: ${res.balanceAfter}`);
       setBatchNo("");
+      setGrnPartyId("");
       setTab("stock");
       router.refresh();
     } catch (err) {
@@ -154,11 +167,20 @@ export function InventoryWorkspace({
     }
   };
 
-  const handleQuickDispatch = async (batchId: string) => {
+  const handleDispatchSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!dispatchTarget) return;
     setBusy(true);
     try {
-      const res = await recordOutwardDispatchAction({ batchId, qty: 1, notes: "Quick dispatch -1" });
-      toast.success(`Dispatched 1 unit. Remaining: ${res.balanceAfter}`);
+      const res = await recordOutwardDispatchAction({
+        batchId: dispatchTarget.id,
+        qty: Number(dispatchQty),
+        notes: dispatchNotes.trim() || `Manual dispatch (${dispatchQty})`,
+      });
+      toast.success(`Dispatched ${dispatchQty} unit(s). Remaining: ${res.balanceAfter}`);
+      setDispatchTarget(null);
+      setDispatchQty("1");
+      setDispatchNotes("");
       router.refresh();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Could not dispatch stock.");
@@ -208,6 +230,7 @@ export function InventoryWorkspace({
         toast.success(`Added ${res.imported} item(s) to your catalog.`);
       }
       setCsvText("");
+      if (csvFileInputRef.current) csvFileInputRef.current.value = "";
       router.refresh();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Could not read CSV rows. Check the column names.");
@@ -338,8 +361,21 @@ export function InventoryWorkspace({
                         <TableCell className="font-semibold font-mono">{b.qtyAvailable} {b.unit}</TableCell>
                         <TableCell>{formatINR(b.unitCost)}</TableCell>
                         <TableCell className="text-right">
-                          <Button size="sm" variant="outline" disabled={busy || Number(b.qtyAvailable) < 1} onClick={() => handleQuickDispatch(b.id)}>
-                            <ArrowUpFromLine className="h-3.5 w-3.5" aria-hidden="true" /> Dispatch 1
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={busy || Number(b.qtyAvailable) <= 0}
+                            onClick={() => {
+                              setDispatchTarget({
+                                id: b.id,
+                                label: `${b.itemName} (${b.batchNumber})`,
+                                max: b.qtyAvailable,
+                              });
+                              setDispatchQty("1");
+                              setDispatchNotes("");
+                            }}
+                          >
+                            <ArrowUpFromLine className="h-3.5 w-3.5" aria-hidden="true" /> Dispatch
                           </Button>
                         </TableCell>
                       </TableRow>
@@ -378,6 +414,13 @@ export function InventoryWorkspace({
                 <Select id="grn-godown" value={godownId} onChange={(e) => setGodownId(e.target.value)} required>
                   <option value="">Select godown</option>
                   {godowns.map((g) => <option key={g.id} value={g.id}>{g.code} — {g.name}</option>)}
+                </Select>
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="grn-party">Brand Principal / Owner (optional)</Label>
+                <Select id="grn-party" value={grnPartyId} onChange={(e) => setGrnPartyId(e.target.value)}>
+                  <option value="">Own stock (not party-scoped)</option>
+                  {parties.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
                 </Select>
               </div>
               <div className="space-y-1.5"><Label htmlFor="grn-batch">Batch Number <span className="text-red-600">*</span></Label><Input id="grn-batch" required value={batchNo} onChange={(e) => setBatchNo(e.target.value)} placeholder="BATCH-2026-A" /></div>
@@ -431,7 +474,12 @@ export function InventoryWorkspace({
               <CardTitle>Log Hamali / Pallet Rent</CardTitle>
               <CardDescription>Track loading, unloading, stacking, or storage charges.</CardDescription>
             </CardHeader>
-            <CardContent>
+            <CardContent className="space-y-3">
+              {godowns.length === 0 && (
+                <InlineHint tone="warning">
+                  Add a godown in the Godowns tab first before logging hamali or pallet rent.
+                </InlineHint>
+              )}
               <form onSubmit={handleHamali} className="space-y-3">
                 <div className="space-y-1.5">
                   <Label htmlFor="hamali-godown">Godown</Label>
@@ -546,6 +594,7 @@ export function InventoryWorkspace({
             <div className="space-y-1.5">
               <Label htmlFor="csv-file">Choose CSV file (max 512 KB)</Label>
               <Input
+                ref={csvFileInputRef}
                 id="csv-file"
                 type="file"
                 accept=".csv,text/csv"
@@ -577,6 +626,56 @@ export function InventoryWorkspace({
             </Button>
           </CardContent>
         </Card>
+      )}
+
+      {dispatchTarget && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="dispatch-dialog-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
+        >
+          <div ref={dispatchDialogRef} className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-5 shadow-xl">
+            <h2 id="dispatch-dialog-title" className="text-base font-semibold text-slate-900">
+              Dispatch Stock — {dispatchTarget.label}
+            </h2>
+            <p className="mt-1 text-xs text-slate-600">
+              Available in batch: <span className="font-mono font-semibold">{dispatchTarget.max}</span>
+            </p>
+            <form onSubmit={handleDispatchSubmit} className="mt-4 space-y-3">
+              <div className="space-y-1.5">
+                <Label htmlFor="dispatch-qty">Quantity to Dispatch</Label>
+                <Input
+                  id="dispatch-qty"
+                  type="number"
+                  step="0.0001"
+                  min="0.0001"
+                  required
+                  value={dispatchQty}
+                  onChange={(e) => setDispatchQty(e.target.value)}
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="dispatch-notes">Notes / Challan Ref (optional)</Label>
+                <Input
+                  id="dispatch-notes"
+                  maxLength={200}
+                  placeholder="e.g., Sample dispatch or outward DC #42"
+                  value={dispatchNotes}
+                  onChange={(e) => setDispatchNotes(e.target.value)}
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <Button type="button" variant="outline" onClick={() => setDispatchTarget(null)} disabled={busy}>
+                  Cancel
+                </Button>
+                <Button type="submit" disabled={busy}>
+                  {busy ? "Dispatching..." : "Confirm Dispatch"}
+                </Button>
+              </div>
+            </form>
+          </div>
+        </div>
       )}
     </div>
   );

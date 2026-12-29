@@ -12,7 +12,8 @@ export default async function GatePage() {
     .select()
     .from(modGateEntries)
     .where(eq(modGateEntries.tenantId, ctx.tenantId))
-    .orderBy(desc(modGateEntries.gateInAt));
+    .orderBy(desc(modGateEntries.gateInAt))
+    .limit(100);
 
   return (
     <GateWorkspace

@@ -99,7 +99,7 @@ function LoginForm() {
             OB
           </div>
           <div>
-            <CardTitle className="text-xl">
+            <CardTitle as="h1" className="text-xl">
               {twoFactorStep ? "Two-factor verification" : "Sign in to OBAF"}
             </CardTitle>
             <CardDescription>

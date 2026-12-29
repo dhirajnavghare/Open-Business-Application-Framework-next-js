@@ -78,6 +78,8 @@ export default async function TenantDetailAdminPage({
         deliveries={gov.deliveries}
         domains={gov.domains}
         quotas={gov.quotas}
+        parties={gov.parties}
+        portalLinks={gov.portalLinks}
       />
     </div>
   );

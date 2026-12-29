@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { headers } from "next/headers";
+import { io } from "next/cache";
 import { eq } from "drizzle-orm";
 import { CheckCircle2, XCircle, ShieldCheck, ArrowLeft } from "lucide-react";
 import { db } from "@/db";
@@ -34,21 +35,26 @@ export default async function VerifyDocumentPage({
   const { docId } = await params;
 
   const hdrs = await headers();
+  await io();
   const ip = getTrustedClientIp(hdrs) ?? "anon";
-  const rl = await checkRateLimit({ bucketKey: `verify:${ip}`, limit: 60, windowMs: 60_000 });
+  const rl = await checkRateLimit({
+    bucketKey: `verify:${ip}`,
+    limit: ip === "anon" ? 240 : 60,
+    windowMs: 60_000,
+  });
 
   if (!rl.allowed) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-slate-100 px-4">
+      <main className="flex min-h-screen items-center justify-center bg-slate-100 px-4">
         <Card className="w-full max-w-md text-center shadow-lg">
           <CardHeader>
-            <CardTitle>Please wait a moment</CardTitle>
+            <CardTitle as="h1">Please wait a moment</CardTitle>
             <CardDescription>
               You have checked many documents quickly. Wait one minute and refresh this page.
             </CardDescription>
           </CardHeader>
         </Card>
-      </div>
+      </main>
     );
   }
 
@@ -69,7 +75,7 @@ export default async function VerifyDocumentPage({
             <div className="flex h-14 w-14 items-center justify-center rounded-full bg-red-100 text-red-700">
               <XCircle className="h-8 w-8" aria-hidden="true" />
             </div>
-            <CardTitle className="mt-2 text-xl">Document Not Found</CardTitle>
+            <CardTitle as="h1" className="mt-2 text-xl">Document Not Found</CardTitle>
             <CardDescription>
               We could not find a genuine signed record for code{" "}
               <code className="break-all font-mono font-semibold text-slate-900">{docId.slice(0, 64)}</code>.
@@ -137,7 +143,7 @@ export default async function VerifyDocumentPage({
     verification.slhValid === true;
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-slate-100 px-4 py-12">
+    <main className="flex min-h-screen items-center justify-center bg-slate-100 px-4 py-12">
       <Card className="w-full max-w-2xl shadow-xl">
         <CardHeader className="border-b border-slate-100">
           <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
@@ -152,7 +158,7 @@ export default async function VerifyDocumentPage({
                 </div>
               )}
               <div>
-                <CardTitle className="text-xl">
+                <CardTitle as="h1" className="text-xl">
                   {valid
                     ? "Genuine — Quantum-Safe Signature Verified"
                     : isRevoked
@@ -203,7 +209,7 @@ export default async function VerifyDocumentPage({
 
           <div className="space-y-2 rounded-xl border border-teal-200 bg-teal-50/70 p-4 text-xs">
             <div className="flex items-center gap-1.5 font-semibold text-teal-900">
-              <ShieldCheck className="h-4 w-4 text-teal-700" />
+              <ShieldCheck className="h-4 w-4 text-teal-700" aria-hidden="true" />
               Post-Quantum Cryptographic Proof
             </div>
             <div className="grid gap-1.5 text-teal-900/90 sm:grid-cols-2">
@@ -230,6 +236,6 @@ export default async function VerifyDocumentPage({
           </div>
         </CardContent>
       </Card>
-    </div>
+    </main>
   );
 }

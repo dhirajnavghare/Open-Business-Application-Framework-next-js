@@ -9,9 +9,9 @@ export default async function BrokerPage() {
   const { ctx, blueprint } = await requireModule("vertical_dalali");
   const cfg = (blueprint.moduleConfigs.vertical_dalali ?? {}) as Record<string, unknown>;
   const [loads, trips, parties] = await Promise.all([
-    db.select().from(modBrokerLoads).where(eq(modBrokerLoads.tenantId, ctx.tenantId)).orderBy(desc(modBrokerLoads.createdAt)),
-    db.select().from(modFleetTrips).where(eq(modFleetTrips.tenantId, ctx.tenantId)).orderBy(desc(modFleetTrips.createdAt)),
-    db.select({ id: coreParties.id, name: coreParties.name }).from(coreParties).where(eq(coreParties.tenantId, ctx.tenantId)),
+    db.select().from(modBrokerLoads).where(eq(modBrokerLoads.tenantId, ctx.tenantId)).orderBy(desc(modBrokerLoads.createdAt)).limit(100),
+    db.select().from(modFleetTrips).where(eq(modFleetTrips.tenantId, ctx.tenantId)).orderBy(desc(modFleetTrips.createdAt)).limit(100),
+    db.select({ id: coreParties.id, name: coreParties.name }).from(coreParties).where(eq(coreParties.tenantId, ctx.tenantId)).limit(250),
   ]);
   const partyNames = new Map(parties.map((p) => [p.id, p.name]));
 

@@ -6,6 +6,7 @@ import { toast } from "sonner";
 import { CheckCircle2, Grid3x3, Map as MapIcon, Plus, RotateCcw, Zap, ZoomIn, ZoomOut } from "lucide-react";
 import {
   bookUnitAction,
+  confirmUnitHoldAction,
   createUnitGroupAction,
   recordMeterReadingAction,
   releaseUnitHoldAction,
@@ -230,6 +231,19 @@ export function UnitsWorkspace({
     }
   };
 
+  const handleConfirmHold = async (bookingId: string, code: string) => {
+    setBusy(true);
+    try {
+      await confirmUnitHoldAction(bookingId);
+      toast.success(`Hold on ${code} confirmed.`);
+      router.refresh();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not confirm this hold.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleConfirmRelease = async () => {
     if (!releaseTarget) return;
     setBusy(true);
@@ -346,7 +360,7 @@ export function UnitsWorkspace({
                             setSelectedUnitId(u.id);
                           }
                         }}
-                        className="cursor-pointer focus:outline-none"
+                        className="cursor-pointer focus:outline-none group"
                       >
                         <rect
                           x={u.svgX}
@@ -357,6 +371,7 @@ export function UnitsWorkspace({
                           fill={SVG_FILL[u.status] ?? "#f1f5f9"}
                           stroke={selectedUnitId === u.id ? "#0f766e" : "#64748b"}
                           strokeWidth={selectedUnitId === u.id ? 3 : 1}
+                          className="group-focus-visible:stroke-teal-700 group-focus-visible:stroke-[3]"
                         />
                         <text x={u.svgX + u.svgW / 2} y={u.svgY + u.svgH / 2 - 4} textAnchor="middle" fontSize="11" fontWeight="bold" fill="#0f172a">
                           {u.code}
@@ -401,6 +416,52 @@ export function UnitsWorkspace({
             </CardHeader>
             <CardContent>
               {selectedUnit ? (
+                selectedUnit.status !== "AVAILABLE" ? (
+                  <div className="space-y-3">
+                    <InlineHint tone={selectedUnit.status === "HELD" ? "warning" : "info"}>
+                      <strong>{selectedUnit.code}</strong> is currently{" "}
+                      <strong>{STATUS_LABEL[selectedUnit.status] ?? selectedUnit.status}</strong>.
+                      {selectedUnit.status === "HELD"
+                        ? " Confirm or release the active hold below."
+                        : " Select an open green tile to create a new booking."}
+                    </InlineHint>
+                    {(() => {
+                      const activeHold = bookings.find(
+                        (b) => b.unitCode === selectedUnit.code && b.status === "HELD",
+                      );
+                      if (!activeHold) return null;
+                      return (
+                        <div className="space-y-2 rounded-lg border border-amber-200 bg-amber-50/70 p-3 text-xs">
+                          <div className="font-semibold text-amber-950">
+                            Held by {activeHold.partyName} ({activeHold.bookingNumber})
+                          </div>
+                          {activeHold.holdExpiresAt && (
+                            <div className="text-amber-900">
+                              Expires {formatDateTime(activeHold.holdExpiresAt)}
+                            </div>
+                          )}
+                          <div className="flex flex-wrap gap-2 pt-1">
+                            <Button
+                              size="sm"
+                              onClick={() => void handleConfirmHold(activeHold.id, selectedUnit.code)}
+                              disabled={busy}
+                            >
+                              <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" /> Confirm Hold
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={() => setReleaseTarget({ id: activeHold.id, code: selectedUnit.code })}
+                              disabled={busy}
+                            >
+                              Release Hold
+                            </Button>
+                          </div>
+                        </div>
+                      );
+                    })()}
+                  </div>
+                ) : (
                 <form onSubmit={handleBook} className="space-y-3">
                   {parties.length === 0 && (
                     <InlineHint tone="warning">
@@ -438,6 +499,7 @@ export function UnitsWorkspace({
                     {busy ? "Saving..." : confirmNow ? "Confirm Booking" : `Place ${holdDurationHours}-hr Hold`}
                   </Button>
                 </form>
+                )
               ) : (
                 <InlineHint>
                   <strong>Tip:</strong> Green tiles are open right now. Amber tiles are on temporary
@@ -474,7 +536,12 @@ export function UnitsWorkspace({
                       <TableCell><Badge variant={b.status === "CONFIRMED" ? "success" : b.status === "HELD" ? "warning" : "secondary"}>{b.status === "HELD" ? "On Hold" : b.status}</Badge></TableCell>
                       <TableCell className="text-right">
                         {b.status === "HELD" && (
-                          <Button size="sm" variant="outline" onClick={() => setReleaseTarget({ id: b.id, code: b.unitCode })} disabled={busy}>Release Hold</Button>
+                          <div className="inline-flex items-center gap-1.5">
+                            <Button size="sm" onClick={() => void handleConfirmHold(b.id, b.unitCode)} disabled={busy}>
+                              <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" /> Confirm
+                            </Button>
+                            <Button size="sm" variant="outline" onClick={() => setReleaseTarget({ id: b.id, code: b.unitCode })} disabled={busy}>Release Hold</Button>
+                          </div>
                         )}
                       </TableCell>
                     </TableRow>
@@ -493,7 +560,12 @@ export function UnitsWorkspace({
               <CardTitle>Split Electricity Bill</CardTitle>
               <CardDescription>Divides the total electricity bill equally among active occupants.</CardDescription>
             </CardHeader>
-            <CardContent>
+            <CardContent className="space-y-3">
+              {groups.length === 0 && (
+                <InlineHint tone="warning">
+                  Create a floor or layout in the New Layout tab before splitting electricity readings.
+                </InlineHint>
+              )}
               <form onSubmit={handleMeter} className="space-y-3">
                 <div className="space-y-1.5">
                   <Label htmlFor="mtr-group">Floor / Room Group</Label>
@@ -501,9 +573,9 @@ export function UnitsWorkspace({
                     {groups.map((g) => <option key={g.id} value={g.id}>{g.name}</option>)}
                   </Select>
                 </div>
-                <div className="space-y-1.5"><Label htmlFor="mtr-code">Meter Name / Code</Label><Input id="mtr-code" value={meterCode} onChange={(e) => setMeterCode(e.target.value)} /></div>
-                <div className="space-y-1.5"><Label htmlFor="mtr-prev">Previous Reading (kWh)</Label><Input id="mtr-prev" type="number" step="0.01" value={prevRead} onChange={(e) => setPrevRead(e.target.value)} /></div>
-                <div className="space-y-1.5"><Label htmlFor="mtr-curr">Current Reading (kWh)</Label><Input id="mtr-curr" type="number" step="0.01" value={currRead} onChange={(e) => setCurrRead(e.target.value)} /></div>
+                <div className="space-y-1.5"><Label htmlFor="mtr-code">Meter Name / Code</Label><Input id="mtr-code" required value={meterCode} onChange={(e) => setMeterCode(e.target.value)} /></div>
+                <div className="space-y-1.5"><Label htmlFor="mtr-prev">Previous Reading (kWh)</Label><Input id="mtr-prev" type="number" step="0.01" min="0" required value={prevRead} onChange={(e) => setPrevRead(e.target.value)} /></div>
+                <div className="space-y-1.5"><Label htmlFor="mtr-curr">Current Reading (kWh)</Label><Input id="mtr-curr" type="number" step="0.01" min="0" required value={currRead} onChange={(e) => setCurrRead(e.target.value)} /></div>
                 <div className="space-y-1.5"><Label htmlFor="mtr-rate">Rate per Unit (₹)</Label><Input id="mtr-rate" type="number" step="0.01" min="0.01" required value={ratePerUnit} onChange={(e) => setRatePerUnit(e.target.value)} /></div>
                 <div className="rounded-lg bg-slate-100 px-3 py-2 text-sm flex justify-between">
                   <span className="text-slate-600">{meterConsumed.toFixed(2)} kWh used</span>

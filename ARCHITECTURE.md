@@ -35,7 +35,7 @@ flowchart TD
 
 ## Startup Lifecycle
 1. `src/instrumentation.ts` runs at Node.js server startup (skipped during `phase-production-build`).
-2. `runCryptoBootSelfTest()` verifies `ML-KEM-768`, `ML-DSA-65`, `SLH-DSA`, `AES-256-GCM`, `SHA3-256`, and `Argon2id` fail-closed.
+2. `ensureBootSelfTest()` verifies `ML-KEM-768`, `ML-DSA-65`, `SLH-DSA`, `AES-256-GCM`, `SHA3-256`, and `Argon2id` fail-closed.
 3. `runAutoMigrations()` acquires a `GET_LOCK` advisory lock, runs pending SQL migrations from disk or embedded `src/db/embedded-migrations.ts`, and clears cached promise on transient error.
 4. `runAutoBootstrap()` registers crypto metadata, upserts all **41 industry presets**, and creates the initial `platform_admin` account **only** when zero admins exist and both `SEED_ADMIN_EMAIL` & `SEED_ADMIN_PASSWORD` are provided.
 

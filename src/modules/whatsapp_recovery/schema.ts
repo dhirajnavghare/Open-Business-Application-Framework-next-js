@@ -56,5 +56,6 @@ export const modRecoveryOutbox = mysqlTable(
   (t) => [
     index("idx_mod_rec_outbox_tenant_status").on(t.tenantId, t.status, t.createdAt),
     index("idx_mod_rec_outbox_bucket").on(t.tenantId, t.agingBucket),
+    index("idx_mod_rec_outbox_dedupe").on(t.tenantId, t.refId, t.status, t.createdAt),
   ],
 );

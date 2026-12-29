@@ -6,6 +6,7 @@ import { getIndianFinancialYear } from "@/lib/utils";
 
 const DEFAULT_PREFIXES: Record<string, string> = {
   INVOICE: "INV",
+  FREIGHT_INVOICE: "FRT",
   PATTI: "PAT",
   PAYMENT: "PAY",
   LR: "LR",

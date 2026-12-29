@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { desc, eq } from "drizzle-orm";
+import { and, desc, eq, inArray } from "drizzle-orm";
 import { Plus, ShieldCheck, Settings2, Layers } from "lucide-react";
 import { db } from "@/db";
 import { tenantModules, tenants } from "@/db/schema";
@@ -12,11 +12,14 @@ import { Badge, Card, CardContent, CardDescription, CardHeader, CardTitle, Table
 
 export default async function PlatformAdminPage() {
   await requirePlatformAdmin();
-  const tenantRows = await db.select().from(tenants).orderBy(desc(tenants.createdAt));
-  const activeModulesRows = await db
-    .select({ tenantId: tenantModules.tenantId, moduleKey: tenantModules.moduleKey })
-    .from(tenantModules)
-    .where(eq(tenantModules.enabled, true));
+  const tenantRows = await db.select().from(tenants).orderBy(desc(tenants.createdAt)).limit(200);
+  const tenantIds = tenantRows.map((t) => t.id);
+  const activeModulesRows = tenantIds.length
+    ? await db
+        .select({ tenantId: tenantModules.tenantId, moduleKey: tenantModules.moduleKey })
+        .from(tenantModules)
+        .where(and(eq(tenantModules.enabled, true), inArray(tenantModules.tenantId, tenantIds)))
+    : [];
 
   const modsByTenant = new Map<string, string[]>();
   for (const m of activeModulesRows) {

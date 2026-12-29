@@ -25,14 +25,19 @@ Generates pure-JS PDF (`@react-pdf/renderer`, English + Devanagari fonts).
 - `template` (optional for `invoice`): `a4_gst_invoice` | `thermal_80mm` | `a5_bilingual_patti` | `lr_3copy_bilty`
 - Auth: Authenticated session + tenant membership + module enabled (`billing` or `logistics_lr`) + portal party ownership check for `portal_client`.
 
+### `GET /api/exports/gstr1?month=YYYY-MM&format=json|csv`
+Generates GST-portal-ready GSTR-1 export (`b2b`, `b2cs`, `exempt`, `hsn`, summary, and pre-flight validation warnings) with exact BigInt math, excluding `DRAFT` and `CANCELLED` bills.
+- Auth: Requires `finalize` permission on `billing` (`owner`, `admin`, `accountant`, `platform_admin`). Never accessible to `portal_client`.
+- Audit & Privacy: Decrypts supplier/buyer GSTIN strictly server-side, logs `billing.gstr1_exported` in `core_audit_logs`, neutralizes CSV formula injection, sets `Cache-Control: no-store, private`. Rate-limited to `20/min` per tenant/user.
+
 ### `GET /api/attachments?entityType=<type>&entityId=<uuid>`
 Lists attachments for a tenant-scoped entity. Returns `401` if unauthenticated.
 
 ### `POST /api/attachments` (`multipart/form-data`)
 Uploads a validated file (magic-byte MIME check, randomized storage key, SHA3-256 hash, tenant row-locked storage quota check). Fields: `file`, `entityType`, `entityId`.
 
-### `GET /api/attachments/[id]?token=<optional-hmac>`
-Downloads file as `attachment`. Always verifies `tenants.status === "ACTIVE"` and live tenant membership even when a signed expiring `?token=` is supplied.
+### `GET /api/attachments/[id]?token=<hmac>`
+Downloads file as `attachment`. Strictly requires a **valid, user-bound HMAC download token** (`?token=`) and always verifies `tenants.status === "ACTIVE"` and live non-portal tenant membership (`403` if missing, expired, or mismatched). Rate-limited to `120/min` per tenant/user.
 
 ### `DELETE /api/attachments/[id]`
 Deletes file record (with audit log) and removes object from storage. Requires `delete` permission or original uploader inside active tenant.
@@ -41,10 +46,10 @@ Deletes file record (with audit log) and removes object from storage. Requires `
 
 ## Scheduled HTTP Cron Jobs (`CRON_SECRET` Bearer Auth, POST-only)
 
-> `GET` returns `405`. Missing/invalid `Authorization: Bearer <CRON_SECRET>` returns `401`. Rate-limited per trusted IP (`429`).
+> `GET` returns `405`. Missing/invalid `Authorization: Bearer <CRON_SECRET>` returns `401`. Rate-limited per trusted IP (`30/min`, or `180/min` shared local bucket when `TRUST_PROXY_HEADERS=false`; `429`).
 
 ### `POST /api/cron/audit-checkpoint`
-Computes and signs a Hybrid `Ed25519 + ML-DSA-65` + `SLH-DSA` checkpoint over the SHA3-256 audit chain.
+Computes and signs a Hybrid `Ed25519 + ML-DSA-65` + `SLH-DSA` checkpoint over the SHA3-256 audit chain for active tenants, and executes routine retention pruning: expired rate-limit windows, expired `session` & `verification` rows, `core_idempotency_keys` older than 7 days, and `core_webhook_deliveries` older than 90 days.
 
 ### `POST /api/cron/daily-reminders`
 Advisory-locked (`GET_LOCK`), idempotent per `Asia/Kolkata` day. Queues/sends overdue reminders for active tenants with `whatsapp_recovery` enabled and isolates per-invoice failures.
@@ -53,7 +58,7 @@ Advisory-locked (`GET_LOCK`), idempotent per `Asia/Kolkata` day. Queues/sends ov
 
 ## Edge-PC Device Bridge APIs (Per-Tenant Scoped Device Key, POST-only)
 
-> **Never uses `CRON_SECRET`.** Generate a module-scoped key inside `/ipd` or `/mill` (`owner`/`admin`/`platform_admin`). Tenant scope is derived solely from the SHA3-256-hashed Bearer token (`obaf_dev_<tenantId>_<secret>`).
+> **Never uses `CRON_SECRET`.** Generate a module-scoped key inside `/ipd` or `/mill` (`owner`/`admin`/`platform_admin`). Tenant scope is derived solely from the SHA3-256-hashed Bearer token (`obaf_dev_<tenantId>_<secret>`). Rate-limited at `60/min` per trusted IP (`240/min` shared local bucket when `TRUST_PROXY_HEADERS=false`) plus `60/min` per tenant.
 
 ### `POST /api/integrations/lab-watcher` (`clinic_ipd` key)
 ```json

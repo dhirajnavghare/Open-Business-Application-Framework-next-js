@@ -58,9 +58,11 @@ test.describe("OBAF End-to-End Platform Admin, 4-Gate Isolation, Security Header
 
     // 5. Platform Admin toggles inventory ON -> immediate read-your-own-writes unlock
     //    Also verify governance panels (Signed Blueprint Export, Quotas, Domains, Custom Fields, Webhooks) render
+    // Check governance panels incl. new Client Portal Access onboarding UI (G24)
     await page.goto(tenantConfigUrl);
     await expect(page.getByRole("button", { name: /Export Signed Blueprint/i })).toBeVisible();
     await expect(page.getByText(/Workspace Limits \(Quotas\)/i)).toBeVisible();
+    await expect(page.getByText(/Client Portal Access/i)).toBeVisible();
     await expect(page.getByText(/Outbound Webhooks/i)).toBeVisible();
     await page.getByTestId("toggle-inventory").click();
     await expect(page.getByText(/ENABLED immediately/i)).toBeVisible();
@@ -131,7 +133,35 @@ test.describe("OBAF End-to-End Platform Admin, 4-Gate Isolation, Security Header
     const pdfBytes = await pdfResp.body();
     expect(pdfBytes.subarray(0, 5).toString("ascii")).toBe("%PDF-");
 
+    // Verify real GSTR-1 JSON & CSV export endpoints return valid data and security headers
+    const gstrMonth = new Date().toISOString().slice(0, 7);
+    const gstrJsonResp = await page.request.get(`/api/exports/gstr1?month=${gstrMonth}&format=json`);
+    expect(gstrJsonResp.status()).toBe(200);
+    expect(gstrJsonResp.headers()["x-content-type-options"]).toBe("nosniff");
+    expect(gstrJsonResp.headers()["cache-control"]).toContain("no-store");
+    const gstrBody = await gstrJsonResp.json();
+    expect(gstrBody.summary.includedInvoices).toBeGreaterThanOrEqual(1);
+    const gstrCsvResp = await page.request.get(`/api/exports/gstr1?month=${gstrMonth}&format=csv`);
+    expect(gstrCsvResp.status()).toBe(200);
+    expect(await gstrCsvResp.text()).toContain("Section");
+
+    // Verify /dashboard Cashflow Pulse & Command Palette (Cmd+K / Consistent Help)
+    await page.goto("/dashboard");
+    await expect(page.getByText(/30-Day Cashflow & Receivables Aging/i)).toBeVisible();
+    await expect(page.getByText(/Needs Attention Today/i)).toBeVisible();
+    await page.getByRole("button", { name: /Keyboard shortcuts and help/i }).click();
+    await expect(page.getByRole("dialog")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("dialog")).toBeHidden();
+    await page.getByRole("button", { name: /Quick search and commands/i }).click();
+    await expect(page.getByRole("combobox", { name: /Jump to module or action/i })).toBeFocused();
+    await page.keyboard.type("New Invoice");
+    await page.keyboard.press("Enter");
+    await page.waitForURL(/\/billing\?tab=new/);
+    await expect(page.getByRole("heading", { name: /Create Invoice/i })).toBeVisible();
+
     // Open verification link (/verify/DOC-...) and assert quantum-safe signature verified!
+    await page.goto("/billing");
     const verifyLink = page.locator("a[href^='/verify/DOC-']").first();
     const verifyHref = await verifyLink.getAttribute("href");
     expect(verifyHref).toBeTruthy();
@@ -184,6 +214,8 @@ test.describe("OBAF End-to-End Platform Admin, 4-Gate Isolation, Security Header
     await page.getByRole("button", { name: /Issue Gate-In Pass/i }).click();
     await expect(page.getByText("MH31E2E99", { exact: true }).first()).toBeVisible();
     await page.getByRole("button", { name: /Check Out/i }).first().click();
+    await expect(page.getByRole("alertdialog")).toBeVisible();
+    await page.getByRole("button", { name: /Confirm Check Out/i }).click();
     await expect(page.getByText("Exited", { exact: true }).first()).toBeVisible();
 
     await page.goto("/events");
@@ -263,9 +295,11 @@ test.describe("OBAF End-to-End Platform Admin, 4-Gate Isolation, Security Header
     expect(unauth.headers()["content-security-policy"]).toContain("nonce-");
     expect(unauth.headers()["cache-control"]).toContain("no-store");
 
-    // Unauthenticated attachments route returns 401 (never 500 or leak)
+    // Unauthenticated attachments & GSTR-1 export routes return 401 (never 500 or leak)
     const unauthAtt = await request.get("/api/attachments?entityType=invoice&entityId=test");
     expect(unauthAtt.status()).toBe(401);
+    const unauthGstr1 = await request.get("/api/exports/gstr1?month=2026-12");
+    expect(unauthGstr1.status()).toBe(401);
 
     // Hardware/Watcher bridge APIs reject GET (405) and unauthenticated POST (401)
     for (const bridge of ["/api/integrations/lab-watcher", "/api/integrations/weighbridge"]) {

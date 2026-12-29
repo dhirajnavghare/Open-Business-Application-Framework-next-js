@@ -68,23 +68,28 @@ export async function POST(request: NextRequest) {
       if (!cfg.autoQueueCronReminders) continue;
       const { overdue } = await getRecoveryWorkspaceData(r.tenantId);
 
-      for (const item of overdue) {
-        if (item.daysOverdue < cfg.minOverdueDays || !item.phone) continue;
+      // Prefetch today's already-reminded invoice IDs in ONE query (eliminates N+1)
+      const eligible = overdue.filter((item) => item.daysOverdue >= cfg.minOverdueDays && Boolean(item.phone));
+      if (eligible.length === 0) continue;
 
-        const existingToday = await db
-          .select({ id: modRecoveryOutbox.id })
-          .from(modRecoveryOutbox)
-          .where(
-            and(
-              eq(modRecoveryOutbox.tenantId, r.tenantId),
-              eq(modRecoveryOutbox.refId, item.invoiceId),
-              inArray(modRecoveryOutbox.status, ["QUEUED", "SENT", "DELIVERED"]),
-              gte(modRecoveryOutbox.createdAt, dayStartUtc),
+      const remindedRows = await db
+        .select({ refId: modRecoveryOutbox.refId })
+        .from(modRecoveryOutbox)
+        .where(
+          and(
+            eq(modRecoveryOutbox.tenantId, r.tenantId),
+            inArray(
+              modRecoveryOutbox.refId,
+              eligible.map((item) => item.invoiceId),
             ),
-          )
-          .limit(1);
+            inArray(modRecoveryOutbox.status, ["QUEUED", "SENT", "DELIVERED"]),
+            gte(modRecoveryOutbox.createdAt, dayStartUtc),
+          ),
+        );
+      const alreadyReminded = new Set(remindedRows.map((row) => row.refId));
 
-        if (existingToday.length > 0) {
+      for (const item of eligible) {
+        if (alreadyReminded.has(item.invoiceId)) {
           skippedDuplicates++;
           continue;
         }
@@ -94,7 +99,7 @@ export async function POST(request: NextRequest) {
             tenantId: r.tenantId,
             partyId: item.partyId,
             partyName: item.partyName,
-            phone: item.phone,
+            phone: item.phone!,
             refModule: "billing",
             refId: item.invoiceId,
             refNumber: item.invoiceNumber,

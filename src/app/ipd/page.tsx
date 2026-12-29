@@ -9,8 +9,8 @@ export default async function IpdPage() {
   const { ctx, blueprint } = await requireModule("clinic_ipd");
   const cfg = (blueprint.moduleConfigs.clinic_ipd ?? {}) as Record<string, unknown>;
   const [admissions, referrals] = await Promise.all([
-    db.select().from(modIpdAdmissions).where(eq(modIpdAdmissions.tenantId, ctx.tenantId)).orderBy(desc(modIpdAdmissions.admittedAt)),
-    db.select().from(modLabReferrals).where(eq(modLabReferrals.tenantId, ctx.tenantId)).orderBy(desc(modLabReferrals.createdAt)),
+    db.select().from(modIpdAdmissions).where(eq(modIpdAdmissions.tenantId, ctx.tenantId)).orderBy(desc(modIpdAdmissions.admittedAt)).limit(100),
+    db.select().from(modLabReferrals).where(eq(modLabReferrals.tenantId, ctx.tenantId)).orderBy(desc(modLabReferrals.createdAt)).limit(100),
   ]);
 
   return (

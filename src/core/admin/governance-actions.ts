@@ -25,6 +25,7 @@ import { appendAuditLog } from "@/core/audit/chain";
 import { requirePlatformAdminAction } from "@/core/security/guard";
 import { validateOutboundWebhookUrl } from "@/core/security/ssrf";
 import { dispatchTenantWebhooks } from "@/core/webhooks/dispatcher";
+import { isDuplicateKeyError } from "@/lib/db-errors";
 
 const uuidSchema = z.string().uuid();
 
@@ -64,34 +65,41 @@ export async function createCustomFieldAction(raw: unknown) {
   }
 
   const id = nodeCrypto.randomUUID();
-  await db.transaction(async (tx) => {
-    await tx.insert(tenantCustomFields).values({
-      id,
-      tenantId: input.tenantId,
-      entityType: input.entityType,
-      fieldKey: input.fieldKey,
-      label: input.label.trim(),
-      fieldType: input.fieldType,
-      required: input.required,
-      optionsJson: options,
-      sortOrder: 0,
-      active: true,
-    });
-    await appendAuditLog(
-      {
+  try {
+    await db.transaction(async (tx) => {
+      await tx.insert(tenantCustomFields).values({
+        id,
         tenantId: input.tenantId,
-        actorUserId: admin.userId,
-        actorRole: "platform_admin",
-        action: "custom_field.created",
-        resourceType: "tenant_custom_field",
-        resourceId: id,
-        ipAddress: admin.ipAddress,
-        userAgent: admin.userAgent,
-        payload: { entityType: input.entityType, fieldKey: input.fieldKey, fieldType: input.fieldType },
-      },
-      tx,
-    );
-  });
+        entityType: input.entityType,
+        fieldKey: input.fieldKey,
+        label: input.label.trim(),
+        fieldType: input.fieldType,
+        required: input.required,
+        optionsJson: options,
+        sortOrder: 0,
+        active: true,
+      });
+      await appendAuditLog(
+        {
+          tenantId: input.tenantId,
+          actorUserId: admin.userId,
+          actorRole: "platform_admin",
+          action: "custom_field.created",
+          resourceType: "tenant_custom_field",
+          resourceId: id,
+          ipAddress: admin.ipAddress,
+          userAgent: admin.userAgent,
+          payload: { entityType: input.entityType, fieldKey: input.fieldKey, fieldType: input.fieldType },
+        },
+        tx,
+      );
+    });
+  } catch (err) {
+    if (isDuplicateKeyError(err)) {
+      throw new Error(`Custom field "${input.fieldKey}" already exists for ${input.entityType}.`);
+    }
+    throw err;
+  }
 
   revalidatePath(`/platform-admin/tenants/${input.tenantId}`);
   return { ok: true, id };
@@ -102,6 +110,14 @@ export async function deleteCustomFieldAction(raw: unknown) {
   const { tenantId, id } = z.object({ tenantId: uuidSchema, id: uuidSchema }).strict().parse(raw);
 
   await db.transaction(async (tx) => {
+    const [existing] = await tx
+      .select({ id: tenantCustomFields.id })
+      .from(tenantCustomFields)
+      .where(and(eq(tenantCustomFields.id, id), eq(tenantCustomFields.tenantId, tenantId)))
+      .limit(1)
+      .for("update");
+    if (!existing) throw new Error("Custom field not found in this workspace.");
+
     await tx
       .delete(tenantCustomFields)
       .where(and(eq(tenantCustomFields.id, id), eq(tenantCustomFields.tenantId, tenantId)));
@@ -191,20 +207,33 @@ export async function toggleTenantWebhookAction(raw: unknown) {
     .strict()
     .parse(raw);
 
-  await db
-    .update(coreWebhooks)
-    .set({ active })
-    .where(and(eq(coreWebhooks.id, id), eq(coreWebhooks.tenantId, tenantId)));
+  await db.transaction(async (tx) => {
+    const [existing] = await tx
+      .select({ id: coreWebhooks.id })
+      .from(coreWebhooks)
+      .where(and(eq(coreWebhooks.id, id), eq(coreWebhooks.tenantId, tenantId)))
+      .limit(1)
+      .for("update");
+    if (!existing) throw new Error("Webhook not found in this workspace.");
 
-  await appendAuditLog({
-    tenantId,
-    actorUserId: admin.userId,
-    actorRole: "platform_admin",
-    action: active ? "webhook.enabled" : "webhook.disabled",
-    resourceType: "core_webhook",
-    resourceId: id,
-    ipAddress: admin.ipAddress,
-    userAgent: admin.userAgent,
+    await tx
+      .update(coreWebhooks)
+      .set({ active })
+      .where(and(eq(coreWebhooks.id, id), eq(coreWebhooks.tenantId, tenantId)));
+
+    await appendAuditLog(
+      {
+        tenantId,
+        actorUserId: admin.userId,
+        actorRole: "platform_admin",
+        action: active ? "webhook.enabled" : "webhook.disabled",
+        resourceType: "core_webhook",
+        resourceId: id,
+        ipAddress: admin.ipAddress,
+        userAgent: admin.userAgent,
+      },
+      tx,
+    );
   });
 
   revalidatePath(`/platform-admin/tenants/${tenantId}`);
@@ -215,19 +244,32 @@ export async function deleteTenantWebhookAction(raw: unknown) {
   const admin = await requirePlatformAdminAction("webhook-delete");
   const { tenantId, id } = z.object({ tenantId: uuidSchema, id: uuidSchema }).strict().parse(raw);
 
-  await db
-    .delete(coreWebhooks)
-    .where(and(eq(coreWebhooks.id, id), eq(coreWebhooks.tenantId, tenantId)));
+  await db.transaction(async (tx) => {
+    const [existing] = await tx
+      .select({ id: coreWebhooks.id })
+      .from(coreWebhooks)
+      .where(and(eq(coreWebhooks.id, id), eq(coreWebhooks.tenantId, tenantId)))
+      .limit(1)
+      .for("update");
+    if (!existing) throw new Error("Webhook not found in this workspace.");
 
-  await appendAuditLog({
-    tenantId,
-    actorUserId: admin.userId,
-    actorRole: "platform_admin",
-    action: "webhook.deleted",
-    resourceType: "core_webhook",
-    resourceId: id,
-    ipAddress: admin.ipAddress,
-    userAgent: admin.userAgent,
+    await tx
+      .delete(coreWebhooks)
+      .where(and(eq(coreWebhooks.id, id), eq(coreWebhooks.tenantId, tenantId)));
+
+    await appendAuditLog(
+      {
+        tenantId,
+        actorUserId: admin.userId,
+        actorRole: "platform_admin",
+        action: "webhook.deleted",
+        resourceType: "core_webhook",
+        resourceId: id,
+        ipAddress: admin.ipAddress,
+        userAgent: admin.userAgent,
+      },
+      tx,
+    );
   });
 
   revalidatePath(`/platform-admin/tenants/${tenantId}`);
@@ -271,29 +313,36 @@ export async function addTenantDomainAction(raw: unknown) {
   if (existing) throw new Error("This domain is already registered.");
 
   const id = nodeCrypto.randomUUID();
-  await db.transaction(async (tx) => {
-    await tx.insert(tenantDomains).values({
-      id,
-      tenantId,
-      domain: check.domain,
-      isPrimary: false,
-      verifiedAt: null,
-    });
-    await appendAuditLog(
-      {
+  try {
+    await db.transaction(async (tx) => {
+      await tx.insert(tenantDomains).values({
+        id,
         tenantId,
-        actorUserId: admin.userId,
-        actorRole: "platform_admin",
-        action: "tenant_domain.added",
-        resourceType: "tenant_domain",
-        resourceId: id,
-        ipAddress: admin.ipAddress,
-        userAgent: admin.userAgent,
-        payload: { domain: check.domain },
-      },
-      tx,
-    );
-  });
+        domain: check.domain,
+        isPrimary: false,
+        verifiedAt: null,
+      });
+      await appendAuditLog(
+        {
+          tenantId,
+          actorUserId: admin.userId,
+          actorRole: "platform_admin",
+          action: "tenant_domain.added",
+          resourceType: "tenant_domain",
+          resourceId: id,
+          ipAddress: admin.ipAddress,
+          userAgent: admin.userAgent,
+          payload: { domain: check.domain },
+        },
+        tx,
+      );
+    });
+  } catch (err) {
+    if (isDuplicateKeyError(err)) {
+      throw new Error("This domain is already registered.");
+    }
+    throw err;
+  }
 
   updateTag(tenantConfigTag(tenantId));
   revalidatePath(`/platform-admin/tenants/${tenantId}`);
@@ -391,48 +440,55 @@ export async function updateTenantQuotasAction(raw: unknown) {
   const admin = await requirePlatformAdminAction("quotas-update");
   const input = updateQuotasSchema.parse(raw);
 
-  const [existing] = await db
-    .select({ tenantId: tenantQuotas.tenantId })
-    .from(tenantQuotas)
-    .where(eq(tenantQuotas.tenantId, input.tenantId))
-    .limit(1);
+  await db.transaction(async (tx) => {
+    await tx.select({ id: tenants.id }).from(tenants).where(eq(tenants.id, input.tenantId)).limit(1).for("update");
+    const [existing] = await tx
+      .select({ tenantId: tenantQuotas.tenantId })
+      .from(tenantQuotas)
+      .where(eq(tenantQuotas.tenantId, input.tenantId))
+      .limit(1)
+      .for("update");
 
-  if (existing) {
-    await db
-      .update(tenantQuotas)
-      .set({
+    if (existing) {
+      await tx
+        .update(tenantQuotas)
+        .set({
+          maxUsers: input.maxUsers,
+          maxBranches: input.maxBranches,
+          maxMonthlyInvoices: input.maxMonthlyInvoices,
+          maxStorageMb: input.maxStorageMb,
+          updatedAt: new Date(),
+        })
+        .where(eq(tenantQuotas.tenantId, input.tenantId));
+    } else {
+      await tx.insert(tenantQuotas).values({
+        tenantId: input.tenantId,
         maxUsers: input.maxUsers,
         maxBranches: input.maxBranches,
         maxMonthlyInvoices: input.maxMonthlyInvoices,
         maxStorageMb: input.maxStorageMb,
-        updatedAt: new Date(),
-      })
-      .where(eq(tenantQuotas.tenantId, input.tenantId));
-  } else {
-    await db.insert(tenantQuotas).values({
-      tenantId: input.tenantId,
-      maxUsers: input.maxUsers,
-      maxBranches: input.maxBranches,
-      maxMonthlyInvoices: input.maxMonthlyInvoices,
-      maxStorageMb: input.maxStorageMb,
-    });
-  }
+      });
+    }
 
-  await appendAuditLog({
-    tenantId: input.tenantId,
-    actorUserId: admin.userId,
-    actorRole: "platform_admin",
-    action: "tenant_quotas.updated",
-    resourceType: "tenant_quota",
-    resourceId: input.tenantId,
-    ipAddress: admin.ipAddress,
-    userAgent: admin.userAgent,
-    payload: {
-      maxUsers: input.maxUsers,
-      maxBranches: input.maxBranches,
-      maxMonthlyInvoices: input.maxMonthlyInvoices,
-      maxStorageMb: input.maxStorageMb,
-    },
+    await appendAuditLog(
+      {
+        tenantId: input.tenantId,
+        actorUserId: admin.userId,
+        actorRole: "platform_admin",
+        action: "tenant_quotas.updated",
+        resourceType: "tenant_quota",
+        resourceId: input.tenantId,
+        ipAddress: admin.ipAddress,
+        userAgent: admin.userAgent,
+        payload: {
+          maxUsers: input.maxUsers,
+          maxBranches: input.maxBranches,
+          maxMonthlyInvoices: input.maxMonthlyInvoices,
+          maxStorageMb: input.maxStorageMb,
+        },
+      },
+      tx,
+    );
   });
 
   revalidatePath(`/platform-admin/tenants/${input.tenantId}`);
@@ -480,8 +536,9 @@ export async function exportTenantBlueprintAction(rawTenantId: string) {
       : null,
     modules: modRows.map((m) => {
       const safeCfg = m.configJson ? { ...(m.configJson as Record<string, unknown>) } : null;
-      if (safeCfg && "integrationTokenHash" in safeCfg) {
+      if (safeCfg) {
         delete safeCfg.integrationTokenHash;
+        delete safeCfg.integrationTokenPrefix;
       }
       return {
         moduleKey: m.moduleKey,

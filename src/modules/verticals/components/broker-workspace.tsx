@@ -9,7 +9,7 @@ import { Badge, Card, CardContent, CardDescription, CardHeader, CardTitle, Table
 import { Input, Label, Select } from "@/components/ui/fields";
 import { ConfirmDialog, EmptyState, SearchInput, TabBar } from "@/components/ui/ux";
 import { downloadCsv } from "@/lib/csv";
-import { formatINR } from "@/lib/decimal";
+import { addMoney, compareMoney, formatINR } from "@/lib/decimal";
 import {
   createBrokerLoadAction,
   createFleetTripAction,
@@ -124,8 +124,10 @@ export function BrokerWorkspace({
   const filteredTrips = trips.filter((t) => !q || `${t.tripNumber} ${t.vehicleNumber} ${t.routeLabel} ${t.vendorName ?? ""}`.toLowerCase().includes(q));
 
   const openLoadsCount = loads.filter((l) => l.status === "OPEN").length;
-  const openBalanceTotal = loads.filter((l) => l.status === "OPEN").reduce((sum, l) => sum + Number(l.balancePayable), 0);
-  const totalFleetProfit = trips.reduce((sum, t) => sum + Number(t.netProfit), 0);
+  const openBalanceTotal = loads
+    .filter((l) => l.status === "OPEN")
+    .reduce((sum, l) => addMoney(sum, l.balancePayable), "0.00");
+  const totalFleetProfit = trips.reduce((sum, t) => addMoney(sum, t.netProfit), "0.00");
 
   const submitLoad = (e: React.FormEvent) => {
     e.preventDefault();
@@ -220,7 +222,7 @@ export function BrokerWorkspace({
         <Card>
           <CardHeader className="pb-2">
             <CardDescription>Total Line-Haul Profit</CardDescription>
-            <CardTitle className={`text-2xl ${totalFleetProfit < 0 ? "text-red-700" : "text-emerald-700"}`}>
+            <CardTitle className={`text-2xl ${compareMoney(totalFleetProfit, "0.00") < 0 ? "text-red-700" : "text-emerald-700"}`}>
               {formatINR(totalFleetProfit)}
             </CardTitle>
           </CardHeader>
@@ -312,7 +314,7 @@ export function BrokerWorkspace({
                 </div>
                 <div className="space-y-1.5">
                   <Label htmlFor="brk-pct">Dalali Commission (%)</Label>
-                  <Input id="brk-pct" type="number" step="0.1" min="0" max="50" value={dalaliPct} onChange={(e) => setDalaliPct(e.target.value)} />
+                  <Input id="brk-pct" type="number" step="0.01" min="0" max="50" value={dalaliPct} onChange={(e) => setDalaliPct(e.target.value)} />
                 </div>
                 <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-slate-50 p-3.5 sm:col-span-2 lg:col-span-4 border border-slate-200">
                   <div className="flex flex-wrap gap-6 text-sm">
@@ -479,7 +481,7 @@ export function BrokerWorkspace({
                   </TableHeader>
                   <TableBody>
                     {filteredTrips.map((t) => {
-                      const costs = Number(t.vendorHireCost) + Number(t.fuelCost) + Number(t.tollCost) + Number(t.otherCost);
+                      const costs = addMoney(addMoney(t.vendorHireCost, t.fuelCost), addMoney(t.tollCost, t.otherCost));
                       return (
                         <TableRow key={t.id}>
                           <TableCell>

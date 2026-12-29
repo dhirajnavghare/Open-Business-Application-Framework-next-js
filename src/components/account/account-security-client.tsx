@@ -3,7 +3,7 @@
 import React, { useState } from "react";
 import QRCode from "qrcode";
 import { toast } from "sonner";
-import { CheckCircle2, Copy, KeyRound, ShieldCheck, ShieldOff } from "lucide-react";
+import { CheckCircle2, Copy, KeyRound, Lock, ShieldCheck, ShieldOff } from "lucide-react";
 import { authClient } from "@/lib/auth-client";
 import { Button } from "@/components/ui/button";
 import { Badge, Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -39,7 +39,43 @@ export function AccountSecurityClient({
   const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
   const [backupCodes, setBackupCodes] = useState<string[]>([]);
   const [verifyCode, setVerifyCode] = useState("");
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [pwBusy, setPwBusy] = useState(false);
   const [busy, setBusy] = useState(false);
+
+  const handleChangePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (newPassword.length < 12) {
+      toast.error("New password must be at least 12 characters long.");
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      toast.error("New password and confirmation do not match.");
+      return;
+    }
+    setPwBusy(true);
+    try {
+      const res = await authClient.changePassword({
+        currentPassword,
+        newPassword,
+        revokeOtherSessions: true,
+      });
+      if (res.error) {
+        toast.error(res.error.message || "Could not change password. Verify your current password.");
+        return;
+      }
+      setCurrentPassword("");
+      setNewPassword("");
+      setConfirmPassword("");
+      toast.success("Password updated. Other active sessions were signed out.");
+    } catch {
+      toast.error("Could not reach the server to change your password.");
+    } finally {
+      setPwBusy(false);
+    }
+  };
 
   const copyText = async (label: string, text: string) => {
     try {
@@ -171,6 +207,7 @@ export function AccountSecurityClient({
                 <Input
                   id="tfa-pw"
                   type="password"
+                  autoComplete="current-password"
                   required
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
@@ -258,6 +295,7 @@ export function AccountSecurityClient({
                 <Input
                   id="tfa-disable-pw"
                   type="password"
+                  autoComplete="current-password"
                   required
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
@@ -269,6 +307,68 @@ export function AccountSecurityClient({
               </Button>
             </form>
           )}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2">
+            <Lock className="h-5 w-5 text-teal-700" aria-hidden="true" />
+            Change Password
+          </CardTitle>
+          <CardDescription>
+            Use at least 12 characters. Updating your password signs out your other devices automatically.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <form onSubmit={handleChangePassword} className="space-y-3">
+            <div className="space-y-1.5">
+              <Label htmlFor="pw-current">Current password</Label>
+              <Input
+                id="pw-current"
+                type="password"
+                autoComplete="current-password"
+                required
+                value={currentPassword}
+                onChange={(e) => setCurrentPassword(e.target.value)}
+                placeholder="Enter current password"
+              />
+            </div>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="space-y-1.5">
+                <Label htmlFor="pw-new">New password</Label>
+                <Input
+                  id="pw-new"
+                  type="password"
+                  autoComplete="new-password"
+                  minLength={12}
+                  maxLength={128}
+                  required
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                  placeholder="Minimum 12 characters"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="pw-confirm">Confirm new password</Label>
+                <Input
+                  id="pw-confirm"
+                  type="password"
+                  autoComplete="new-password"
+                  minLength={12}
+                  maxLength={128}
+                  required
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                  placeholder="Re-enter new password"
+                />
+              </div>
+            </div>
+            <Button type="submit" disabled={pwBusy}>
+              <Lock className="h-4 w-4" aria-hidden="true" />
+              {pwBusy ? "Updating password..." : "Update Password"}
+            </Button>
+          </form>
         </CardContent>
       </Card>
     </div>
