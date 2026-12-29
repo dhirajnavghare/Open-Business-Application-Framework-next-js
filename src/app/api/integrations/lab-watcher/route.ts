@@ -5,14 +5,21 @@ import { z } from "zod";
 import { db } from "@/db";
 import { modLabReferrals } from "@/db/schema";
 import { authorizeIntegrationRequest } from "@/core/security/integration-auth";
+import { getTrustedClientIp } from "@/core/security/client-ip";
 import { readJsonBodyWithLimit } from "@/core/security/request-body";
 import { appendAuditLog } from "@/core/audit/chain";
 import { percentOfMoney, toMoneyString } from "@/lib/decimal";
 
 const ingestSchema = z.object({
-  sampleCode: z.string().min(2).max(64),
-  patientName: z.string().min(2).max(160),
-  patientPhone: z.string().max(32).optional().default(""),
+  sampleCode: z.string().trim().min(2).max(64),
+  patientName: z.string().trim().min(2).max(160),
+  patientPhone: z
+    .string()
+    .trim()
+    .max(32)
+    .refine((v) => v === "" || /^[+\d][\d\s()-]{6,20}$/.test(v), "Invalid phone format.")
+    .optional()
+    .default(""),
   testPanel: z.string().min(2).max(180),
   referringDoctor: z.string().min(2).max(140).default("Walk-In"),
   billAmount: z.coerce.number().min(0).max(1_000_000).default(0),
@@ -42,7 +49,7 @@ export async function POST(request: NextRequest) {
   }
   const input = parsed.data;
 
-  const sampleCode = input.sampleCode.toUpperCase();
+  const sampleCode = input.sampleCode.trim().toUpperCase();
   const safeFile = input.reportFileName.replace(/[\r\n\0/\\]/g, "_");
   const billStr = toMoneyString(input.billAmount);
   const referralAmount = percentOfMoney(billStr, input.referralPct);
@@ -90,6 +97,8 @@ export async function POST(request: NextRequest) {
         action: "lab.watcher_ingested",
         resourceType: "mod_lab_referral",
         resourceId: sampleCode,
+        ipAddress: getTrustedClientIp(request.headers),
+        userAgent: request.headers.get("user-agent") ?? null,
         payload: { sampleCode, reportFileName: safeFile, status: persisted?.status ?? "REPORT_READY" },
       },
       tx,

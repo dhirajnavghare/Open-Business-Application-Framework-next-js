@@ -1,4 +1,4 @@
-import { and, desc, eq, ne } from "drizzle-orm";
+import { and, asc, desc, eq, ne } from "drizzle-orm";
 import { db, type DbOrTx } from "@/db";
 import {
   coreParties,
@@ -7,7 +7,7 @@ import {
   modRecoveryTemplates,
   tenantModules,
 } from "@/db/schema";
-import { subMoney } from "@/lib/decimal";
+import { compareMoney, subMoney } from "@/lib/decimal";
 import { todayIsoIst } from "@/lib/date-utils";
 import { classifyAgingBucket } from "./config";
 
@@ -19,7 +19,11 @@ function diffIstDays(fromIsoDate: Date | string, todayIst: string): number {
   );
 }
 
-export async function getRecoveryWorkspaceData(tenantId: string, conn: DbOrTx = db) {
+export async function getRecoveryWorkspaceData(
+  tenantId: string,
+  conn: DbOrTx = db,
+  options?: { openInvoiceLimit?: number | null },
+) {
   const [billingMod] = await conn
     .select({ enabled: tenantModules.enabled })
     .from(tenantModules)
@@ -38,7 +42,7 @@ export async function getRecoveryWorkspaceData(tenantId: string, conn: DbOrTx = 
   }> = [];
 
   if (billingMod?.enabled) {
-    const openInvoices = await conn
+    const baseQuery = conn
       .select({
         id: modBillingInvoices.id,
         invoiceNumber: modBillingInvoices.invoiceNumber,
@@ -63,12 +67,17 @@ export async function getRecoveryWorkspaceData(tenantId: string, conn: DbOrTx = 
           ne(modBillingInvoices.status, "DRAFT"),
         ),
       )
-      .limit(250);
+      .orderBy(asc(modBillingInvoices.dueDate), asc(modBillingInvoices.id));
+
+    const openInvoices =
+      options?.openInvoiceLimit === null
+        ? await baseQuery
+        : await baseQuery.limit(options?.openInvoiceLimit ?? 500);
 
     const todayIst = todayIsoIst();
     for (const inv of openInvoices) {
       const due = subMoney(inv.grandTotal, inv.paidAmount);
-      if (Number(due) <= 0) continue;
+      if (compareMoney(due, "0.00") <= 0) continue;
       const baseDate = inv.dueDate ?? inv.issueDate;
       const daysOverdue = diffIstDays(baseDate, todayIst);
       overdue.push({

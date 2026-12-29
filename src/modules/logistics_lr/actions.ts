@@ -26,7 +26,7 @@ import { signCheckpointWithPlatform } from "@/core/crypto";
 import { appendAuditLog } from "@/core/audit/chain";
 import { isDuplicateKeyError } from "@/lib/db-errors";
 import { logger } from "@/lib/logger";
-import { addMoney, addQty, toMoneyString, toQtyString } from "@/lib/decimal";
+import { addMoney, addQty, compareMoney, toMoneyString, toQtyString } from "@/lib/decimal";
 import { parseLogisticsConfig } from "./config";
 
 const createLrSchema = z
@@ -38,8 +38,8 @@ const createLrSchema = z
     paymentType: z.enum(["PAID", "TO_PAY", "TBB"]).default("TO_PAY"),
     descriptionOfGoods: z.string().min(2).max(240),
     packagesCount: z.coerce.number().int().min(1).max(100_000).default(1),
-    actualWeightKg: z.coerce.number().positive().max(1_000_000),
-    chargedWeightKg: z.coerce.number().positive().max(1_000_000),
+    actualWeightKg: z.coerce.number().min(0.0001).max(1_000_000),
+    chargedWeightKg: z.coerce.number().min(0.0001).max(1_000_000),
     freightAmount: z.coerce.number().min(0).max(100_000_000),
     hamaliAmount: z.coerce.number().min(0).max(10_000_000).default(0),
     docketCharge: z.coerce.number().min(0).max(10_000_000).optional(),
@@ -236,6 +236,34 @@ const createManifestSchema = z
   })
   .strict();
 
+const SIGNATURE_DATA_URL_RE = /^data:image\/(png|jpeg|webp);base64,([A-Za-z0-9+/]+={0,2})$/;
+
+function assertValidSignatureDataUrl(dataUrl: string): void {
+  const match = SIGNATURE_DATA_URL_RE.exec(dataUrl.trim());
+  if (!match) {
+    throw new Error("Signature must be a valid PNG, JPEG, or WEBP base64 image data URL.");
+  }
+  const format = match[1]!;
+  const bytes = Buffer.from(match[2]!, "base64");
+  if (bytes.length < 12) {
+    throw new Error("Signature image payload is empty or corrupted.");
+  }
+  const isPng =
+    bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47 &&
+    bytes[4] === 0x0d && bytes[5] === 0x0a && bytes[6] === 0x1a && bytes[7] === 0x0a;
+  const isJpeg = bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+  const isWebp =
+    bytes.subarray(0, 4).toString("ascii") === "RIFF" &&
+    bytes.subarray(8, 12).toString("ascii") === "WEBP";
+  if (
+    (format === "png" && !isPng) ||
+    (format === "jpeg" && !isJpeg) ||
+    (format === "webp" && !isWebp)
+  ) {
+    throw new Error("Signature image bytes do not match declared MIME type.");
+  }
+}
+
 export async function createManifestAction(raw: unknown) {
   const ctx = await requireActionContext({
     moduleKey: "logistics_lr",
@@ -245,6 +273,14 @@ export async function createManifestAction(raw: unknown) {
   const input = createManifestSchema.parse(raw);
 
   const res = await db.transaction(async (tx) => {
+    // Canonical parent row lock prevents AB-BA deadlocks with cancelLrAction, verifyPodAction, and sequence generation
+    await tx
+      .select({ id: tenants.id })
+      .from(tenants)
+      .where(eq(tenants.id, ctx.tenantId))
+      .limit(1)
+      .for("update");
+
     const [modRow] = await tx
       .select({ configJson: tenantModules.configJson })
       .from(tenantModules)
@@ -256,11 +292,11 @@ export async function createManifestAction(raw: unknown) {
 
     if (input.vehicleId) {
       const [veh] = await tx
-        .select({ id: modLogisticsVehicles.id })
+        .select({ id: modLogisticsVehicles.id, active: modLogisticsVehicles.active })
         .from(modLogisticsVehicles)
         .where(and(eq(modLogisticsVehicles.id, input.vehicleId), eq(modLogisticsVehicles.tenantId, ctx.tenantId)))
         .limit(1);
-      if (!veh) throw new Error("Vehicle not found in current tenant.");
+      if (!veh || !veh.active) throw new Error("Active vehicle not found in current tenant.");
     }
 
     const uniqueLrIds = Array.from(new Set(input.lrIds));
@@ -381,28 +417,40 @@ export async function reconcileManifestCashAction(manifestId: string, collectedA
     }
 
     const collectedStr = toMoneyString(input.collectedAmount);
+    if (compareMoney(collectedStr, mnf.totalToPayExpected) > 0) {
+      throw new Error(
+        `Collected amount (₹${collectedStr}) exceeds expected To-Pay amount (₹${mnf.totalToPayExpected}).`,
+      );
+    }
     const now = new Date();
+    const isExactMatch = compareMoney(collectedStr, mnf.totalToPayExpected) === 0;
     await tx
       .update(modLogisticsManifests)
       .set({ totalToPayCollected: collectedStr, status: "RECONCILED", updatedAt: now })
       .where(eq(modLogisticsManifests.id, mnf.id));
-    await tx
-      .update(modLogisticsManifestItems)
-      .set({ reconciledAt: now })
-      .where(and(eq(modLogisticsManifestItems.manifestId, mnf.id), eq(modLogisticsManifestItems.tenantId, ctx.tenantId)));
-    if (collectedStr === mnf.totalToPayExpected) {
+    if (isExactMatch) {
       const mItems = await tx
         .select({ id: modLogisticsManifestItems.id, toPayExpected: modLogisticsManifestItems.toPayExpected })
         .from(modLogisticsManifestItems)
         .where(and(eq(modLogisticsManifestItems.manifestId, mnf.id), eq(modLogisticsManifestItems.tenantId, ctx.tenantId)));
       for (const mi of mItems) {
-        if (Number(mi.toPayExpected) > 0) {
+        if (compareMoney(mi.toPayExpected, "0.00") > 0) {
           await tx
             .update(modLogisticsManifestItems)
-            .set({ toPayCollected: mi.toPayExpected })
+            .set({ toPayCollected: mi.toPayExpected, reconciledAt: now })
+            .where(eq(modLogisticsManifestItems.id, mi.id));
+        } else {
+          await tx
+            .update(modLogisticsManifestItems)
+            .set({ reconciledAt: now })
             .where(eq(modLogisticsManifestItems.id, mi.id));
         }
       }
+    } else {
+      await tx
+        .update(modLogisticsManifestItems)
+        .set({ reconciledAt: now })
+        .where(and(eq(modLogisticsManifestItems.manifestId, mnf.id), eq(modLogisticsManifestItems.tenantId, ctx.tenantId)));
     }
 
     await appendAuditLog(
@@ -559,6 +607,9 @@ export async function verifyPodAction(raw: unknown) {
     const logCfg = parseLogisticsConfig(modRow?.configJson);
     if (logCfg.requirePodSignature && !input.signatureDataUrl) {
       throw new Error("Recipient signature data is required to verify POD.");
+    }
+    if (input.signatureDataUrl) {
+      assertValidSignatureDataUrl(input.signatureDataUrl);
     }
 
     const [lr] = await tx

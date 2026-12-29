@@ -1,21 +1,24 @@
 import nodeCrypto from "node:crypto";
+import { and, eq } from "drizzle-orm";
 import { NextResponse, type NextRequest } from "next/server";
 import { z } from "zod";
 import { db } from "@/db";
 import { modMillRuns } from "@/db/schema";
 import { authorizeIntegrationRequest } from "@/core/security/integration-auth";
+import { getTrustedClientIp } from "@/core/security/client-ip";
 import { readJsonBodyWithLimit } from "@/core/security/request-body";
 import { getNextDocumentNumber } from "@/core/sequences/next-number";
 import { appendAuditLog } from "@/core/audit/chain";
+import { isDuplicateKeyError } from "@/lib/db-errors";
 import { computeMillYield } from "@/modules/verticals/math";
 
 const ingestSchema = z.object({
-  commodity: z.string().min(2).max(120),
-  weighbridgeTicket: z.string().min(1).max(64),
-  inputWeightKg: z.coerce.number().positive().max(1_000_000),
+  commodity: z.string().trim().min(2).max(120),
+  weighbridgeTicket: z.string().trim().min(1).max(64),
+  inputWeightKg: z.coerce.number().min(0.0001).max(1_000_000),
   outputWeightKg: z.coerce.number().min(0).max(1_000_000),
   byproductWeightKg: z.coerce.number().min(0).max(1_000_000).default(0),
-  notes: z.string().max(240).optional().default(""),
+  notes: z.string().trim().max(240).optional().default(""),
 }).strict();
 
 /**
@@ -50,34 +53,61 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  const res = await db.transaction(async (tx) => {
-    const id = nodeCrypto.randomUUID();
-    const runNumber = await getNextDocumentNumber(auth.tenantId, "MIL", tx, { prefix: "MIL" });
-    await tx.insert(modMillRuns).values({
-      id,
-      tenantId: auth.tenantId,
-      runNumber,
-      commodity: input.commodity,
-      weighbridgeTicket: input.weighbridgeTicket,
-      source: "WEIGHBRIDGE",
-      ...calc,
-      notes: input.notes || null,
-      createdBy: "weighbridge-bridge",
-    });
-    await appendAuditLog(
-      {
+  const ticket = input.weighbridgeTicket.trim().toUpperCase();
+  const [existing] = await db
+    .select({ id: modMillRuns.id, runNumber: modMillRuns.runNumber, yieldPct: modMillRuns.yieldPct })
+    .from(modMillRuns)
+    .where(and(eq(modMillRuns.tenantId, auth.tenantId), eq(modMillRuns.weighbridgeTicket, ticket)))
+    .limit(1);
+  if (existing) {
+    return NextResponse.json({ ok: true, duplicate: true, ...existing }, { status: 200 });
+  }
+
+  let res: { id: string; runNumber: string; yieldPct: string };
+  try {
+    res = await db.transaction(async (tx) => {
+      const id = nodeCrypto.randomUUID();
+      const runNumber = await getNextDocumentNumber(auth.tenantId, "MIL", tx, { prefix: "MIL" });
+      await tx.insert(modMillRuns).values({
+        id,
         tenantId: auth.tenantId,
-        actorUserId: "weighbridge-bridge",
-        actorRole: "system",
-        action: "mill.weighbridge_ingested",
-        resourceType: "mod_mill_run",
-        resourceId: id,
-        payload: { runNumber, weighbridgeTicket: input.weighbridgeTicket, yieldPct: calc.yieldPct },
-      },
-      tx,
-    );
-    return { id, runNumber, yieldPct: calc.yieldPct };
-  });
+        runNumber,
+        commodity: input.commodity,
+        weighbridgeTicket: ticket,
+        source: "WEIGHBRIDGE",
+        ...calc,
+        notes: input.notes || null,
+        createdBy: "weighbridge-bridge",
+      });
+      await appendAuditLog(
+        {
+          tenantId: auth.tenantId,
+          actorUserId: "weighbridge-bridge",
+          actorRole: "system",
+          action: "mill.weighbridge_ingested",
+          resourceType: "mod_mill_run",
+          resourceId: id,
+          ipAddress: getTrustedClientIp(request.headers),
+          userAgent: request.headers.get("user-agent") ?? null,
+          payload: { runNumber, weighbridgeTicket: ticket, yieldPct: calc.yieldPct },
+        },
+        tx,
+      );
+      return { id, runNumber, yieldPct: calc.yieldPct };
+    });
+  } catch (err) {
+    if (isDuplicateKeyError(err)) {
+      const [winner] = await db
+        .select({ id: modMillRuns.id, runNumber: modMillRuns.runNumber, yieldPct: modMillRuns.yieldPct })
+        .from(modMillRuns)
+        .where(and(eq(modMillRuns.tenantId, auth.tenantId), eq(modMillRuns.weighbridgeTicket, ticket)))
+        .limit(1);
+      if (winner) {
+        return NextResponse.json({ ok: true, duplicate: true, ...winner }, { status: 200 });
+      }
+    }
+    throw err;
+  }
 
   return NextResponse.json({ ok: true, ...res }, { status: 201 });
 }

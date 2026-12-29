@@ -49,8 +49,10 @@ export const modBillingInvoices = mysqlTable(
   (t) => [
     uniqueIndex("uq_mod_billing_inv_num").on(t.tenantId, t.invoiceNumber),
     index("idx_mod_billing_inv_tenant_status").on(t.tenantId, t.status, t.issueDate),
+    index("idx_mod_billing_inv_issue").on(t.tenantId, t.issueDate),
     index("idx_mod_billing_inv_created").on(t.tenantId, t.createdAt),
     index("idx_mod_billing_inv_party").on(t.tenantId, t.partyId),
+    uniqueIndex("uq_mod_billing_inv_idem").on(t.tenantId, t.idempotencyKey),
   ],
 );
 
@@ -106,6 +108,7 @@ export const modBillingPayments = mysqlTable(
   },
   (t) => [
     uniqueIndex("uq_mod_billing_pay_num").on(t.tenantId, t.paymentNumber),
+    uniqueIndex("uq_mod_billing_pay_idem").on(t.tenantId, t.idempotencyKey),
     index("idx_mod_billing_pay_inv").on(t.tenantId, t.invoiceId),
   ],
 );

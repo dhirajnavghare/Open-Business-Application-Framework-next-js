@@ -2,7 +2,7 @@
 
 import nodeCrypto from "node:crypto";
 import { revalidatePath } from "next/cache";
-import { and, eq } from "drizzle-orm";
+import { and, count, eq } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "@/db";
 import {
@@ -11,6 +11,9 @@ import {
   member,
   modPortalAccessLinks,
   organization,
+  session as sessionTable,
+  tenantModules,
+  tenantQuotas,
   tenants,
   user as userTable,
 } from "@/db/schema";
@@ -37,10 +40,19 @@ const createPortalSchema = z
  * Provisions a scoped `portal_client` login strictly tied to one `core_parties` row.
  * Platform Admin only; logs every grant/toggle/revocation in the SHA3-256 audit chain.
  */
+function maskEmailForAudit(email: string): string {
+  const [local, domain] = email.split("@");
+  if (!local || !domain) return "***";
+  return `${local.slice(0, 1)}***@${domain}`;
+}
+
 export async function createPortalAccessAction(raw: unknown) {
   const admin = await requirePlatformAdminAction("portal-access:create");
   const input = createPortalSchema.parse(raw);
   const cleanEmail = input.email.trim().toLowerCase();
+
+  // Compute Argon2id outside DB transaction so we never hold a tenants row lock during CPU-heavy hashing
+  const passwordHash = await getActiveCryptoProvider().argon2idHash(input.password);
 
   try {
     const res = await db.transaction(async (tx) => {
@@ -51,6 +63,29 @@ export async function createPortalAccessAction(raw: unknown) {
         .limit(1)
         .for("update");
       if (!tenant) throw new Error("Tenant not found.");
+
+      const [portalMod] = await tx
+        .select({ enabled: tenantModules.enabled })
+        .from(tenantModules)
+        .where(and(eq(tenantModules.tenantId, input.tenantId), eq(tenantModules.moduleKey, "client_portal")))
+        .limit(1);
+      if (!portalMod?.enabled) {
+        throw new Error("Enable the Client Portal module before creating portal client logins.");
+      }
+
+      const [quota] = await tx
+        .select({ maxUsers: tenantQuotas.maxUsers })
+        .from(tenantQuotas)
+        .where(eq(tenantQuotas.tenantId, input.tenantId))
+        .limit(1);
+      const [memberCountRow] = await tx
+        .select({ value: count() })
+        .from(member)
+        .where(eq(member.organizationId, input.tenantId));
+      const maxUsers = quota?.maxUsers ?? 25;
+      if ((memberCountRow?.value ?? 0) >= maxUsers) {
+        throw new Error(`User quota reached (${maxUsers}). Increase tenant maxUsers before adding portal users.`);
+      }
 
       const [party] = await tx
         .select({ id: coreParties.id, name: coreParties.name })
@@ -83,7 +118,6 @@ export async function createPortalAccessAction(raw: unknown) {
       }
 
       const userId = nodeCrypto.randomUUID();
-      const passwordHash = await getActiveCryptoProvider().argon2idHash(input.password);
       await tx.insert(userTable).values({
         id: userId,
         name: input.displayName.trim(),
@@ -130,7 +164,8 @@ export async function createPortalAccessAction(raw: unknown) {
           ipAddress: admin.ipAddress,
           userAgent: admin.userAgent,
           payload: {
-            email: cleanEmail,
+            userId,
+            emailMasked: maskEmailForAudit(cleanEmail),
             partyId: input.partyId,
             partyName: party.name,
             canViewBilling: input.canViewBilling,
@@ -170,7 +205,11 @@ export async function togglePortalAccessAction(raw: unknown) {
   await db.transaction(async (tx) => {
     await tx.select({ id: tenants.id }).from(tenants).where(eq(tenants.id, input.tenantId)).limit(1).for("update");
     const [existing] = await tx
-      .select({ id: modPortalAccessLinks.id, displayName: modPortalAccessLinks.displayName })
+      .select({
+        id: modPortalAccessLinks.id,
+        userId: modPortalAccessLinks.userId,
+        displayName: modPortalAccessLinks.displayName,
+      })
       .from(modPortalAccessLinks)
       .where(and(eq(modPortalAccessLinks.id, input.id), eq(modPortalAccessLinks.tenantId, input.tenantId)))
       .limit(1);
@@ -180,6 +219,14 @@ export async function togglePortalAccessAction(raw: unknown) {
       .update(modPortalAccessLinks)
       .set({ active: input.active })
       .where(and(eq(modPortalAccessLinks.id, input.id), eq(modPortalAccessLinks.tenantId, input.tenantId)));
+
+    // Immediately terminate active Better Auth sessions & block sign-in when paused
+    if (!input.active) {
+      await tx.delete(sessionTable).where(eq(sessionTable.userId, existing.userId));
+      await tx.update(userTable).set({ banned: true }).where(eq(userTable.id, existing.userId));
+    } else {
+      await tx.update(userTable).set({ banned: false }).where(eq(userTable.id, existing.userId));
+    }
 
     await appendAuditLog(
       {
@@ -238,6 +285,12 @@ export async function revokePortalAccessAction(raw: unknown) {
           eq(member.role, "portal_client"),
         ),
       );
+    // Kill live Better Auth sessions and ban the revoked portal login immediately
+    await tx.delete(sessionTable).where(eq(sessionTable.userId, existing.userId));
+    await tx
+      .update(userTable)
+      .set({ banned: true, banReason: "Portal access revoked" })
+      .where(eq(userTable.id, existing.userId));
 
     await appendAuditLog(
       {

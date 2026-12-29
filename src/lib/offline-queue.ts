@@ -2,10 +2,14 @@
 
 /**
  * Lightweight IndexedDB offline queue for Logistics trip expenses / driver bhatta.
- * Generates UUID idempotency keys so retries never create duplicate ledger rows.
+ * - Scoped by `tenantId` & `userId` to prevent cross-user leakage on shared devices.
+ * - Always closes IDBDatabase handles so logout `deleteDatabase()` is never blocked.
+ * - Uses UUID idempotency keys so retries never create duplicate ledger rows.
  */
 export type OfflineExpenseRecord = {
   idempotencyKey: string;
+  tenantId: string;
+  userId: string;
   expenseType: "DIESEL" | "TOLL" | "DRIVER_BHATTA" | "REPAIR" | "LOADING" | "MISC";
   amount: number;
   location: string;
@@ -32,32 +36,51 @@ function openDb(): Promise<IDBDatabase> {
 
 export async function enqueueOfflineExpense(item: OfflineExpenseRecord): Promise<void> {
   const db = await openDb();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(STORE_NAME, "readwrite");
-    tx.objectStore(STORE_NAME).put(item);
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
-  });
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, "readwrite");
+      tx.objectStore(STORE_NAME).put(item);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error ?? new Error("Offline save aborted"));
+    });
+  } finally {
+    db.close();
+  }
 }
 
-export async function listOfflineExpenses(): Promise<OfflineExpenseRecord[]> {
+export async function listOfflineExpenses(scope?: {
+  tenantId: string;
+  userId: string;
+}): Promise<OfflineExpenseRecord[]> {
   const db = await openDb();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(STORE_NAME, "readonly");
-    const req = tx.objectStore(STORE_NAME).getAll();
-    req.onsuccess = () => resolve((req.result ?? []) as OfflineExpenseRecord[]);
-    req.onerror = () => reject(req.error);
-  });
+  try {
+    const all = await new Promise<OfflineExpenseRecord[]>((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, "readonly");
+      const req = tx.objectStore(STORE_NAME).getAll();
+      req.onsuccess = () => resolve((req.result ?? []) as OfflineExpenseRecord[]);
+      req.onerror = () => reject(req.error);
+    });
+    if (!scope) return all;
+    return all.filter((r) => r.tenantId === scope.tenantId && r.userId === scope.userId);
+  } finally {
+    db.close();
+  }
 }
 
 export async function removeOfflineExpense(idempotencyKey: string): Promise<void> {
   const db = await openDb();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(STORE_NAME, "readwrite");
-    tx.objectStore(STORE_NAME).delete(idempotencyKey);
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
-  });
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, "readwrite");
+      tx.objectStore(STORE_NAME).delete(idempotencyKey);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error ?? new Error("Offline delete aborted"));
+    });
+  } finally {
+    db.close();
+  }
 }
 
 export async function clearOfflineExpensesDb(): Promise<void> {

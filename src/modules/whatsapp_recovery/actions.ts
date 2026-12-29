@@ -1,7 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { and, eq, ne } from "drizzle-orm";
+import { and, eq, gte, inArray, ne } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "@/db";
 import {
@@ -12,7 +12,7 @@ import {
 } from "@/db/schema";
 import { requireActionContext } from "@/core/security/guard";
 import { appendAuditLog } from "@/core/audit/chain";
-import { subMoney } from "@/lib/decimal";
+import { compareMoney, subMoney } from "@/lib/decimal";
 import { todayIsoIst } from "@/lib/date-utils";
 import { parseRecoveryConfig } from "./config";
 import { dispatchReminderRecord } from "./service";
@@ -82,7 +82,7 @@ export async function queueWhatsAppReminderAction(raw: unknown) {
   }
 
   const amountDue = subMoney(row.grandTotal, row.paidAmount);
-  if (Number(amountDue) <= 0) {
+  if (compareMoney(amountDue, "0.00") <= 0) {
     throw new Error("Invoice has no remaining balance.");
   }
   const baseDate = row.dueDate ?? row.issueDate;
@@ -92,6 +92,24 @@ export async function queueWhatsAppReminderAction(raw: unknown) {
     (new Date(`${nowIst}T00:00:00Z`).getTime() - new Date(`${targetIst}T00:00:00Z`).getTime()) /
       86_400_000,
   );
+
+  // Same-day IST deduplication prevents accidental double-click reminder spam
+  const dayStartUtc = new Date(`${nowIst}T00:00:00+05:30`);
+  const [dup] = await db
+    .select({ id: modRecoveryOutbox.id })
+    .from(modRecoveryOutbox)
+    .where(
+      and(
+        eq(modRecoveryOutbox.tenantId, ctx.tenantId),
+        eq(modRecoveryOutbox.refId, row.invoiceId),
+        inArray(modRecoveryOutbox.status, ["QUEUED", "SENT", "DELIVERED"]),
+        gte(modRecoveryOutbox.createdAt, dayStartUtc),
+      ),
+    )
+    .limit(1);
+  if (dup) {
+    throw new Error(`A reminder for ${row.invoiceNumber} has already been queued/sent today.`);
+  }
 
   const res = await dispatchReminderRecord({
     tenantId: ctx.tenantId,
@@ -117,11 +135,11 @@ export async function queueWhatsAppReminderAction(raw: unknown) {
     resourceId: res.id,
     ipAddress: ctx.ipAddress,
     userAgent: ctx.userAgent,
-    payload: { refNumber: row.invoiceNumber, language: input.language, provider: res.provider },
+    payload: { refNumber: row.invoiceNumber, language: input.language, provider: res.provider, status: res.status },
   });
 
   revalidatePath("/recovery");
-  return { ok: true, ...res };
+  return { ok: res.status !== "FAILED", ...res };
 }
 
 export async function markOutboxSentAction(rawOutboxId: string) {
@@ -152,6 +170,86 @@ export async function markOutboxSentAction(rawOutboxId: string) {
         actorUserId: ctx.userId,
         actorRole: ctx.tenantRole,
         action: "recovery.outbox_marked_sent",
+        resourceType: "mod_recovery_outbox",
+        resourceId: outboxId,
+        ipAddress: ctx.ipAddress,
+        userAgent: ctx.userAgent,
+      },
+      tx,
+    );
+  });
+  revalidatePath("/recovery");
+  return { ok: true };
+}
+
+export async function cancelOutboxAction(rawOutboxId: string) {
+  const ctx = await requireActionContext({
+    moduleKey: "whatsapp_recovery",
+    permission: "write",
+    rateLimitBucket: "recovery:cancel",
+  });
+  const outboxId = uuidSchema.parse(rawOutboxId);
+  await db.transaction(async (tx) => {
+    const [existing] = await tx
+      .select({ id: modRecoveryOutbox.id, status: modRecoveryOutbox.status })
+      .from(modRecoveryOutbox)
+      .where(and(eq(modRecoveryOutbox.id, outboxId), eq(modRecoveryOutbox.tenantId, ctx.tenantId)))
+      .limit(1)
+      .for("update");
+    if (!existing) throw new Error("Outbox message not found.");
+    if (existing.status !== "QUEUED" && existing.status !== "FAILED") {
+      throw new Error(`Only QUEUED or FAILED messages can be cancelled (current status: ${existing.status}).`);
+    }
+    await tx
+      .update(modRecoveryOutbox)
+      .set({ status: "CANCELLED" })
+      .where(and(eq(modRecoveryOutbox.id, outboxId), eq(modRecoveryOutbox.tenantId, ctx.tenantId)));
+    await appendAuditLog(
+      {
+        tenantId: ctx.tenantId,
+        actorUserId: ctx.userId,
+        actorRole: ctx.tenantRole,
+        action: "recovery.outbox_cancelled",
+        resourceType: "mod_recovery_outbox",
+        resourceId: outboxId,
+        ipAddress: ctx.ipAddress,
+        userAgent: ctx.userAgent,
+      },
+      tx,
+    );
+  });
+  revalidatePath("/recovery");
+  return { ok: true };
+}
+
+export async function retryOutboxAction(rawOutboxId: string) {
+  const ctx = await requireActionContext({
+    moduleKey: "whatsapp_recovery",
+    permission: "write",
+    rateLimitBucket: "recovery:retry",
+  });
+  const outboxId = uuidSchema.parse(rawOutboxId);
+  await db.transaction(async (tx) => {
+    const [existing] = await tx
+      .select({ id: modRecoveryOutbox.id, status: modRecoveryOutbox.status })
+      .from(modRecoveryOutbox)
+      .where(and(eq(modRecoveryOutbox.id, outboxId), eq(modRecoveryOutbox.tenantId, ctx.tenantId)))
+      .limit(1)
+      .for("update");
+    if (!existing) throw new Error("Outbox message not found.");
+    if (existing.status !== "FAILED") {
+      throw new Error(`Only FAILED messages can be retried (current status: ${existing.status}).`);
+    }
+    await tx
+      .update(modRecoveryOutbox)
+      .set({ status: "QUEUED", error: null })
+      .where(and(eq(modRecoveryOutbox.id, outboxId), eq(modRecoveryOutbox.tenantId, ctx.tenantId)));
+    await appendAuditLog(
+      {
+        tenantId: ctx.tenantId,
+        actorUserId: ctx.userId,
+        actorRole: ctx.tenantRole,
+        action: "recovery.outbox_retried",
         resourceType: "mod_recovery_outbox",
         resourceId: outboxId,
         ipAddress: ctx.ipAddress,

@@ -287,6 +287,7 @@ export const coreLedgerEntries = mysqlTable(
     debit: decimal("debit", { precision: 12, scale: 2 }).notNull().default("0.00"),
     credit: decimal("credit", { precision: 12, scale: 2 }).notNull().default("0.00"),
     balanceAfter: decimal("balance_after", { precision: 12, scale: 2 }).notNull().default("0.00"),
+    seqNo: bigint("seq_no", { mode: "number" }).notNull().default(0),
     entryDate: createdAtCol("entry_date"),
     notes: varchar("notes", { length: 400 }),
     prevHash: varchar("prev_hash", { length: 64 }).notNull(),
@@ -297,6 +298,8 @@ export const coreLedgerEntries = mysqlTable(
   },
   (t) => [
     index("idx_core_ledger_tenant_party").on(t.tenantId, t.partyId, t.entryDate),
+    index("idx_core_ledger_party_seq").on(t.tenantId, t.partyId, t.seqNo),
+    index("idx_core_ledger_party_created").on(t.tenantId, t.partyId, t.createdAt, t.id),
     index("idx_core_ledger_ref").on(t.tenantId, t.refModule, t.refId),
   ],
 );

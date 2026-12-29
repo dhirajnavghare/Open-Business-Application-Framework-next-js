@@ -11,7 +11,10 @@ type GlobalWithDb = typeof globalThis & {
 function createPool(): mysql.Pool {
   const cfg = resolveDbConnectionConfig(process.env);
   // Keep DB_POOL_MAX=5 by default to stay inside Hostinger Shared/Cloud Web Hosting thread limits.
-  const connectionLimit = Math.max(1, Math.min(100, Number(process.env.DB_POOL_MAX ?? 5)));
+  const parsedPoolMax = Number(process.env.DB_POOL_MAX ?? 5);
+  const connectionLimit = Number.isFinite(parsedPoolMax)
+    ? Math.max(1, Math.min(100, Math.floor(parsedPoolMax)))
+    : 5;
   const useSsl = process.env.DB_SSL === "true" || process.env.DB_SSL === "1";
   const rejectUnauthorized =
     process.env.DB_SSL_REJECT_UNAUTHORIZED !== "false" &&

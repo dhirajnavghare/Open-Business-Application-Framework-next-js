@@ -1,4 +1,4 @@
-import { desc, eq } from "drizzle-orm";
+import { and, desc, eq } from "drizzle-orm";
 import { db } from "@/db";
 import { modGateEntries } from "@/db/schema";
 import { requireModule } from "@/core/security/guard";
@@ -8,12 +8,21 @@ import { GateWorkspace } from "@/modules/verticals/components/gate-workspace";
 export default async function GatePage() {
   const { ctx, blueprint } = await requireModule("warehouse_gate");
   const cfg = (blueprint.moduleConfigs.warehouse_gate ?? {}) as Record<string, unknown>;
-  const rows = await db
-    .select()
-    .from(modGateEntries)
-    .where(eq(modGateEntries.tenantId, ctx.tenantId))
-    .orderBy(desc(modGateEntries.gateInAt))
-    .limit(100);
+  // Always load ALL vehicles still INSIDE plus latest 100 EXITED passes so live trucks never disappear
+  const [insideRows, exitedRows] = await Promise.all([
+    db
+      .select()
+      .from(modGateEntries)
+      .where(and(eq(modGateEntries.tenantId, ctx.tenantId), eq(modGateEntries.status, "INSIDE")))
+      .orderBy(desc(modGateEntries.gateInAt)),
+    db
+      .select()
+      .from(modGateEntries)
+      .where(and(eq(modGateEntries.tenantId, ctx.tenantId), eq(modGateEntries.status, "EXITED")))
+      .orderBy(desc(modGateEntries.gateInAt))
+      .limit(100),
+  ]);
+  const rows = [...insideRows, ...exitedRows];
 
   return (
     <GateWorkspace

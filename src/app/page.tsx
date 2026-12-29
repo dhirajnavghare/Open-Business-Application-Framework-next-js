@@ -127,7 +127,7 @@ export default function HomePage() {
               href="/platform-admin/tenants/new"
               className="inline-flex min-h-12 items-center gap-2 rounded-lg border border-slate-300 bg-white px-5 py-3 text-base font-medium text-slate-800 hover:bg-slate-100"
             >
-              <Sparkles className="h-4 w-4 text-teal-700" aria-hidden="true" /> Set Up a Business
+              <Sparkles className="h-4 w-4 text-teal-700" aria-hidden="true" /> Platform Admin: Provision Tenant
             </Link>
           </div>
           <p className="mt-3 text-sm text-slate-600">

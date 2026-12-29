@@ -168,7 +168,8 @@ export async function getTenantEnabledModulesDirect(tenantId: string): Promise<S
 }
 
 export async function resolveTenantIdByDomain(hostname: string): Promise<string | null> {
-  const cleanHost = hostname.split(":")[0]?.toLowerCase().trim() ?? "";
+  const firstHost = hostname.split(",")[0] ?? "";
+  const cleanHost = firstHost.split(":")[0]?.toLowerCase().trim().replace(/\.+$/, "") ?? "";
   if (!cleanHost || cleanHost === "localhost" || cleanHost === "127.0.0.1") {
     return null;
   }
@@ -183,9 +184,10 @@ export async function resolveTenantIdByDomain(hostname: string): Promise<string 
 export function resolveEffectiveLandingPath(blueprint: TenantBlueprint): string {
   const configured = blueprint.profile.defaultLandingPath;
   if (configured && configured !== "/dashboard") {
-    const matchingMod = blueprint.enabledModules.find((k) =>
-      configured.startsWith(MODULE_MANIFESTS[k].routePrefix),
-    );
+    const matchingMod = blueprint.enabledModules.find((k) => {
+      const prefix = MODULE_MANIFESTS[k].routePrefix;
+      return configured === prefix || configured.startsWith(`${prefix}/`) || configured.startsWith(`${prefix}?`);
+    });
     if (matchingMod) return configured;
   }
   if (blueprint.enabledModules.length === 1) {

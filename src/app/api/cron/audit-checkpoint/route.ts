@@ -11,6 +11,7 @@ import {
 import { authorizeCronRequest } from "@/core/security/cron-auth";
 import { pruneExpiredRateLimits } from "@/core/security/rate-limiter";
 import { createAuditCheckpoint } from "@/core/audit/chain";
+import { logger } from "@/lib/logger";
 
 /**
  * Stateless POST-only HTTP Cron endpoint (Hostinger hPanel Cron or Docker cron).
@@ -43,13 +44,24 @@ export async function POST(request: NextRequest) {
     .where(eq(tenants.status, "ACTIVE"));
 
   const results = [];
+  const failures = [];
   for (const t of activeTenants) {
-    const res = await createAuditCheckpoint(t.id);
-    results.push({ tenant: t.slug, ...res });
+    try {
+      const res = await createAuditCheckpoint(t.id);
+      results.push({ tenant: t.slug, ...res });
+    } catch (err) {
+      failures.push({
+        tenant: t.slug,
+        error: err instanceof Error ? err.message : "Checkpoint failed",
+      });
+      logger.error({ err, tenantId: t.id }, "audit-checkpoint failed for tenant");
+    }
   }
   return NextResponse.json({
-    ok: true,
+    ok: failures.length === 0,
     processed: results.length,
+    failed: failures.length,
+    failures,
     pruned: {
       rateLimits: prunedRateLimits,
       expiredSessions: Number((sesDel as { affectedRows?: number })?.affectedRows ?? 0),

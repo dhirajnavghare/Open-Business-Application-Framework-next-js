@@ -1,4 +1,5 @@
 import { NextResponse, type NextRequest } from "next/server";
+import { unstable_rethrow } from "next/navigation";
 import { and, asc, eq } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "@/db";
@@ -12,6 +13,7 @@ import {
   tenantModules,
   tenantProfiles,
 } from "@/db/schema";
+import { decryptFieldForTenant } from "@/core/crypto";
 import { ObafGuardError, requireActionContext } from "@/core/security/guard";
 import {
   renderInvoicePdfBuffer,
@@ -40,6 +42,7 @@ export async function GET(
       return NextResponse.json({ error: "Invalid document ID" }, { status: 400 });
     }
     const env = getEnv();
+    const appOrigin = env.APP_URL.replace(/\/+$/, "");
     const rawTpl = request.nextUrl.searchParams.get("template");
     const parsedTpl = rawTpl ? templateSchema.safeParse(rawTpl) : null;
     if (rawTpl && !parsedTpl?.success) {
@@ -74,8 +77,11 @@ export async function GET(
         .limit(1);
       if (!inv) return NextResponse.json({ error: "Invoice not found" }, { status: 404 });
 
-      // Portal client ownership check: strictly their own non-draft invoices
-      if (ctx.portalScope && (inv.partyId !== ctx.portalScope.partyId || inv.status === "DRAFT")) {
+      // Portal client ownership check: strictly their own finalized/non-cancelled invoices
+      if (
+        ctx.portalScope &&
+        (inv.partyId !== ctx.portalScope.partyId || inv.status === "DRAFT" || inv.status === "CANCELLED")
+      ) {
         return NextResponse.json({ error: "Forbidden" }, { status: 403 });
       }
 
@@ -135,16 +141,39 @@ export async function GET(
       const isCancelled = inv.status === "CANCELLED" || Boolean(sig?.revokedAt);
       const isSigned = !isCancelled && Boolean(inv.docSignatureId && sig);
 
+      // GST Rule 46 compliance: print full decrypted GSTINs on finalized tax invoices (masked on unsigned drafts)
+      const printFullGstin = !isCancelled && inv.status !== "DRAFT";
+      let tenantGstinDisplay = profile?.gstinMasked ?? null;
+      let partyGstinDisplay = party?.gstinMasked ?? null;
+      if (printFullGstin && profile?.gstinEncrypted) {
+        tenantGstinDisplay =
+          (await decryptFieldForTenant(profile.gstinEncrypted, {
+            tenantId: ctx.tenantId,
+            tableName: "tenant_profiles",
+            recordId: ctx.tenantId,
+            columnName: "gstin_encrypted",
+          })) ?? tenantGstinDisplay;
+      }
+      if (printFullGstin && party?.gstinEncrypted) {
+        partyGstinDisplay =
+          (await decryptFieldForTenant(party.gstinEncrypted, {
+            tenantId: ctx.tenantId,
+            tableName: "core_parties",
+            recordId: party.id,
+            columnName: "gstin_encrypted",
+          })) ?? partyGstinDisplay;
+      }
+
       const pdf = await renderInvoicePdfBuffer({
         docId,
-        verifyUrl: inv.docSignatureId ? `${env.APP_URL}/verify/${inv.docSignatureId}` : `${env.APP_URL}/billing`,
+        verifyUrl: inv.docSignatureId ? `${appOrigin}/verify/${inv.docSignatureId}` : `${appOrigin}/billing`,
         template: effectiveTemplate,
         status: isCancelled ? "CANCELLED" : inv.status,
         isSigned,
         tenantName: profile?.tradeName ?? profile?.legalName ?? "OBAF Tenant",
         tenantLegalName: profile?.legalName ?? "OBAF Tenant",
         tenantAddress: [profile?.addressLine, profile?.city, profile?.state, profile?.pincode].filter(Boolean).join(", "),
-        tenantGstin: profile?.gstinMasked ?? null,
+        tenantGstin: tenantGstinDisplay,
         tenantPhone: profile?.phone ?? null,
         upiVpa: profile?.upiVpa ?? null,
         invoiceNumber: inv.invoiceNumber,
@@ -154,7 +183,7 @@ export async function GET(
         dueDate: inv.dueDate ? formatDateShort(inv.dueDate) : null,
         partyName: party?.name ?? "Customer",
         partyAddress: [party?.address, party?.city, party?.state].filter(Boolean).join(", "),
-        partyGstin: party?.gstinMasked ?? null,
+        partyGstin: partyGstinDisplay,
         partyPhone: party?.phone ?? null,
         subtotal: inv.subtotal,
         discountTotal: inv.discountTotal,
@@ -233,8 +262,8 @@ export async function GET(
 
       if (
         ctx.portalScope &&
-        lr.consignorId !== ctx.portalScope.partyId &&
-        lr.consigneeId !== ctx.portalScope.partyId
+        ((lr.consignorId !== ctx.portalScope.partyId && lr.consigneeId !== ctx.portalScope.partyId) ||
+          lr.status === "CANCELLED")
       ) {
         return NextResponse.json({ error: "Forbidden" }, { status: 403 });
       }
@@ -269,7 +298,7 @@ export async function GET(
 
       const pdf = await renderLr3CopyPdfBuffer({
         docId,
-        verifyUrl: lr.docSignatureId ? `${env.APP_URL}/verify/${lr.docSignatureId}` : `${env.APP_URL}/logistics`,
+        verifyUrl: lr.docSignatureId ? `${appOrigin}/verify/${lr.docSignatureId}` : `${appOrigin}/logistics`,
         status: isCancelled ? "CANCELLED" : lr.status,
         isSigned,
         tenantName: profile?.legalName ?? "OBAF Transport",
@@ -305,6 +334,7 @@ export async function GET(
 
     return NextResponse.json({ error: "Unsupported PDF type" }, { status: 400 });
   } catch (err) {
+    unstable_rethrow(err);
     if (err instanceof ObafGuardError) {
       return NextResponse.json({ error: err.message }, { status: err.statusCode });
     }

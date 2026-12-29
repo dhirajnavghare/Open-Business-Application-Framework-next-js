@@ -239,6 +239,13 @@ export async function requireActionContext(options?: {
 
   if (options?.moduleKey) {
     const enabled = await getTenantEnabledModulesDirect(tenantId);
+    if (tenantRole === "portal_client" && !enabled.has("client_portal")) {
+      throw new ObafGuardError(
+        "MODULE_DISABLED",
+        "Client portal module is not enabled for this tenant.",
+        403,
+      );
+    }
     if (!enabled.has(options.moduleKey)) {
       throw new ObafGuardError(
         "MODULE_DISABLED",
@@ -372,6 +379,9 @@ export async function requireModule(
   }
 
   const enabled = await getTenantEnabledModulesDirect(tenantId);
+  if (tenantRole === "portal_client" && !enabled.has("client_portal")) {
+    redirect("/module-disabled?module=client_portal");
+  }
   if (!enabled.has(moduleKey)) {
     redirect(`/module-disabled?module=${encodeURIComponent(moduleKey)}`);
   }
@@ -431,10 +441,13 @@ export async function requireAuthenticatedTenant(): Promise<{
     tenantRole = (m.role as ObafRole) ?? "member";
   }
 
-  const portalScope =
-    tenantRole === "portal_client"
-      ? await getActivePortalLink(tenantId, session.user.id)
-      : null;
+  let portalScope: PortalAccessScope | null = null;
+  if (tenantRole === "portal_client") {
+    portalScope = await getActivePortalLink(tenantId, session.user.id);
+    if (!portalScope) {
+      redirect("/module-disabled?module=client_portal");
+    }
+  }
 
   return {
     ctx: {

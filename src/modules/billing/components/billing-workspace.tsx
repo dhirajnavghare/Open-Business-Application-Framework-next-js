@@ -46,6 +46,7 @@ import { formatDateShort } from "@/lib/utils";
 
 type BillingWorkspaceProps = {
   initialTab?: "invoices" | "new" | "parties" | "items" | "payments";
+  defaultMonth?: string;
   taxMode: string;
   enableMandiPatti: boolean;
   enableThermal80mm?: boolean;
@@ -85,6 +86,7 @@ const INVOICE_STATUS_META: Record<string, { label: string; variant: "success" | 
 
 export function BillingWorkspace({
   initialTab = "invoices",
+  defaultMonth,
   taxMode,
   enableMandiPatti,
   enableThermal80mm = true,
@@ -103,8 +105,54 @@ export function BillingWorkspace({
   const itemTerm = t("item", "Item");
 
   const [tab, setTab] = useState<"invoices" | "new" | "parties" | "items" | "payments">(initialTab);
-  const [gstrMonth, setGstrMonth] = useState(() => todayIsoIst().slice(0, 7));
+  const [prevInitialTab, setPrevInitialTab] = useState(initialTab);
+  if (initialTab !== prevInitialTab) {
+    setPrevInitialTab(initialTab);
+    setTab(initialTab);
+  }
+  const [gstrMonth, setGstrMonth] = useState(() => defaultMonth || todayIsoIst().slice(0, 7));
   const [busy, setBusy] = useState(false);
+
+  const handleGstrDownload = async (format: "json" | "csv") => {
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(gstrMonth.trim())) {
+      toast.error("Please choose a valid month (YYYY-MM) before downloading GSTR-1.");
+      return;
+    }
+    setBusy(true);
+    try {
+      const resp = await fetch(
+        `/api/exports/gstr1?month=${encodeURIComponent(gstrMonth.trim())}&format=${format}`,
+        { method: "GET" },
+      );
+      if (!resp.ok) {
+        const body = (await resp.json().catch(() => ({}))) as { error?: string };
+        toast.error(body.error || `GSTR-1 export failed (HTTP ${resp.status}).`);
+        return;
+      }
+      const includedCount = Number(resp.headers.get("X-OBAF-GSTR1-Included") ?? "-1");
+      const warnCount = Number(resp.headers.get("X-OBAF-GSTR1-Warnings") ?? "0");
+      const blob = await resp.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `gstr1-${gstrMonth.trim()}.${format}`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      if (includedCount === 0) {
+        toast.warning(`No finalized GST bills found for ${gstrMonth.trim()} — empty summary downloaded.`);
+      } else if (warnCount > 0) {
+        toast.warning(`Downloaded GSTR-1 (${includedCount} bill(s), ${warnCount} pre-flight warning(s)). Review warnings before filing.`);
+      } else {
+        toast.success(`Downloaded GSTR-1 ${format.toUpperCase()} for ${gstrMonth.trim()} (${includedCount} bill(s)).`);
+      }
+    } catch {
+      toast.error("Network error while exporting GSTR-1. Please retry.");
+    } finally {
+      setBusy(false);
+    }
+  };
 
   // Filters
   const [invSearch, setInvSearch] = useState("");
@@ -556,20 +604,27 @@ export function BillingWorkspace({
                   aria-label="GSTR-1 export month"
                   value={gstrMonth}
                   onChange={(e) => setGstrMonth(e.target.value)}
-                  className="h-9 w-36 text-xs"
+                  className="h-11 w-40 text-xs sm:h-9 sm:w-36"
                 />
-                <a
-                  href={`/api/exports/gstr1?month=${encodeURIComponent(gstrMonth)}&format=json`}
-                  className="inline-flex min-h-9 items-center gap-1 rounded-md border border-teal-300 bg-teal-50 px-2.5 text-xs font-medium text-teal-900 hover:bg-teal-100"
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={busy}
+                  onClick={() => void handleGstrDownload("json")}
+                  className="border-teal-300 bg-teal-50 text-teal-900 hover:bg-teal-100"
                 >
                   <Download className="h-3.5 w-3.5" aria-hidden="true" /> GSTR-1 JSON
-                </a>
-                <a
-                  href={`/api/exports/gstr1?month=${encodeURIComponent(gstrMonth)}&format=csv`}
-                  className="inline-flex min-h-9 items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 text-xs font-medium text-slate-800 hover:bg-slate-50"
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={busy}
+                  onClick={() => void handleGstrDownload("csv")}
                 >
                   GSTR-1 CSV
-                </a>
+                </Button>
               </div>
             )}
           </div>
@@ -639,17 +694,17 @@ export function BillingWorkspace({
                               </Button>
                             )}
                             <a
-                              href={`/api/pdf/invoice/${inv.id}?template=${inv.printTemplate}`}
+                              href={`/api/pdf/invoice/${inv.id}?template=${encodeURIComponent(inv.printTemplate)}`}
                               target="_blank"
                               rel="noreferrer"
-                              className="inline-flex min-h-9 sm:min-h-8 items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-800 hover:bg-slate-50"
+                              className="inline-flex min-h-11 sm:min-h-8 items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-800 hover:bg-slate-50"
                               title="Download PDF"
                             >
                               <FileText className="h-3.5 w-3.5 text-teal-700" aria-hidden="true" /> PDF
                             </a>
                             <Link
-                              href={`/print/invoice/${inv.id}?template=${inv.printTemplate}`}
-                              className="inline-flex min-h-9 min-w-9 sm:min-h-8 sm:min-w-8 items-center justify-center rounded-md border border-slate-300 bg-white px-2 py-1 text-xs hover:bg-slate-50"
+                              href={`/print/invoice/${inv.id}?template=${encodeURIComponent(inv.printTemplate)}`}
+                              className="inline-flex min-h-11 min-w-11 sm:min-h-8 sm:min-w-8 items-center justify-center rounded-md border border-slate-300 bg-white px-2 py-1 text-xs hover:bg-slate-50"
                               aria-label={`Print ${inv.invoiceNumber}`}
                               title="Print receipt"
                             >

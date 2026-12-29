@@ -253,7 +253,7 @@ export function GateWorkspace({
                           <LogOut className="h-3.5 w-3.5" aria-hidden="true" /> Check Out
                         </Button>
                       ) : (
-                        <span className="text-xs text-slate-400">Closed</span>
+                        <span className="text-xs text-slate-600">Closed</span>
                       )}
                     </TableCell>
                   </TableRow>

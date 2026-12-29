@@ -1,3 +1,4 @@
+import { constants as fsConstants } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { S3Client, PutObjectCommand, GetObjectCommand, DeleteObjectCommand } from "@aws-sdk/client-s3";
@@ -28,6 +29,10 @@ async function assertSafeLocalKey(baseDir: string, key: string): Promise<string>
     throw new Error("Path traversal attempt blocked.");
   }
   try {
+    const baseStat = await fs.lstat(resolvedBase);
+    if (baseStat.isSymbolicLink()) {
+      throw new Error("Symlink escape blocked.");
+    }
     const realBase = await fs.realpath(resolvedBase);
     // Walk upward to the nearest existing ancestor so symlink escapes are blocked even before leaf dirs exist
     let probe = path.dirname(resolved);
@@ -76,7 +81,17 @@ function createLocalAdapter(uploadDir: string): StorageAdapter {
     async put(key, data) {
       const target = await assertSafeLocalKey(baseDir, key);
       await fs.mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
-      await fs.writeFile(target, data, { mode: 0o600 });
+      const flags =
+        fsConstants.O_WRONLY |
+        fsConstants.O_CREAT |
+        fsConstants.O_TRUNC |
+        (fsConstants.O_NOFOLLOW ?? 0);
+      const fh = await fs.open(target, flags, 0o600);
+      try {
+        await fh.writeFile(data);
+      } finally {
+        await fh.close();
+      }
     },
     async get(key) {
       const target = await assertSafeLocalKey(baseDir, key);
@@ -105,27 +120,45 @@ function createS3Adapter(): StorageAdapter {
   });
   const bucket = env.S3_BUCKET;
 
+  const validateS3Key = (key: string) => {
+    if (!key || key.includes("\0") || key.includes("\\") || path.isAbsolute(key)) {
+      throw new Error("Invalid storage key.");
+    }
+    if (key.split("/").some((s) => !s || s === "." || s === "..")) {
+      throw new Error("Invalid storage key.");
+    }
+  };
+
   return {
     driver: "s3",
     async put(key, data, mimeType) {
+      validateS3Key(key);
       await client.send(
         new PutObjectCommand({ Bucket: bucket, Key: key, Body: data, ContentType: mimeType }),
       );
     },
     async get(key) {
+      validateS3Key(key);
       const out = await client.send(new GetObjectCommand({ Bucket: bucket, Key: key }));
       const bytes = await out.Body?.transformToByteArray();
       if (!bytes) throw new Error(`Object not found in S3: ${key}`);
       return Buffer.from(bytes);
     },
     async delete(key) {
+      validateS3Key(key);
       await client.send(new DeleteObjectCommand({ Bucket: bucket, Key: key }));
     },
     async getSignedDownloadUrl(key, expiresInSeconds) {
+      validateS3Key(key);
+      const safeTtl = Math.max(60, Math.min(3600, Math.floor(expiresInSeconds || 300)));
       return getSignedUrl(
         client,
-        new GetObjectCommand({ Bucket: bucket, Key: key }),
-        { expiresIn: expiresInSeconds },
+        new GetObjectCommand({
+          Bucket: bucket,
+          Key: key,
+          ResponseContentDisposition: "attachment",
+        }),
+        { expiresIn: safeTtl },
       );
     },
   };

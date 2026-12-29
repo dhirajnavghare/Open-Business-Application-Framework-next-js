@@ -87,6 +87,7 @@ export const modUnitsBookings = mysqlTable(
   (t) => [
     uniqueIndex("uq_mod_units_booking_num").on(t.tenantId, t.bookingNumber),
     index("idx_mod_units_bookings_unit").on(t.tenantId, t.unitId, t.status),
+    index("idx_mod_units_bookings_status_exp").on(t.tenantId, t.status, t.holdExpiresAt),
     index("idx_mod_units_bookings_party").on(t.tenantId, t.partyId),
   ],
 );

@@ -81,7 +81,7 @@ export function computeMillYield(input: {
   const bypStr = toQtyString(input.byproductWeightKg);
 
   const recovered = addQty(outputStr, bypStr);
-  if (compareQty(inputStr, "0.0000") > 0 && compareQty(recovered, inputStr) > 0) {
+  if (compareQty(recovered, inputStr) > 0) {
     throw new Error("Output + byproduct weight cannot exceed input weight.");
   }
 
@@ -114,7 +114,7 @@ export function computeMillYield(input: {
 
 export function computeFineWeightG(grossWeightG: number, purityPct: number): string {
   const gross = parseScaled(toQtyString(grossWeightG), 4);
-  const purity = parseScaled(purityPct.toFixed(4), 4);
+  const purity = parseScaled(purityPct, 4);
   const prod = gross * purity; // scale 8, need scale 4 after /100 (divide by 10^6)
   const rounded = (prod + 500_000n) / 1_000_000n;
   const intPart = rounded / 10_000n;

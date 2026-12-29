@@ -25,10 +25,29 @@ const BLOCKED_ORG_PATHS = new Set([
 ]);
 
 function normalizePath(pathname: string): string {
-  return pathname.length > 1 ? pathname.replace(/\/+$/, "") : pathname;
+  let decoded = pathname;
+  try {
+    decoded = decodeURIComponent(pathname);
+  } catch {
+    decoded = pathname;
+  }
+  const collapsed = decoded.replace(/\/{2,}/g, "/").toLowerCase();
+  return collapsed.length > 1 ? collapsed.replace(/\/+$/, "") : collapsed;
 }
 
 export async function GET(request: NextRequest) {
+  const ip = getTrustedClientIp(request.headers) ?? "untrusted-local";
+  const rl = await checkRateLimit({
+    bucketKey: `auth:get:${ip}`,
+    limit: ip === "untrusted-local" ? 360 : 120,
+    windowMs: 60_000,
+  });
+  if (!rl.allowed) {
+    return NextResponse.json(
+      { error: "Too many authentication requests. Please wait a minute and try again." },
+      { status: 429, headers: { "Cache-Control": "no-store, private" } },
+    );
+  }
   return handler.GET(request);
 }
 
@@ -45,7 +64,12 @@ export async function POST(request: NextRequest) {
   // Persistent MariaDB/MySQL-backed rate limit (survives restarts and multi-worker deployments)
   const ip = getTrustedClientIp(request.headers) ?? "untrusted-local";
   const isSensitiveAuth =
-    pathname.startsWith("/api/auth/sign-in") || pathname.startsWith("/api/auth/two-factor");
+    pathname.startsWith("/api/auth/sign-in") ||
+    pathname.startsWith("/api/auth/two-factor") ||
+    pathname.startsWith("/api/auth/change-password") ||
+    pathname.startsWith("/api/auth/reset-password") ||
+    pathname.startsWith("/api/auth/forget-password") ||
+    pathname.startsWith("/api/auth/request-password-reset");
   const rl = await checkRateLimit({
     bucketKey: `auth:${isSensitiveAuth ? pathname : "general"}:${ip}`,
     limit: isSensitiveAuth ? (ip === "untrusted-local" ? 120 : 20) : ip === "untrusted-local" ? 240 : 60,

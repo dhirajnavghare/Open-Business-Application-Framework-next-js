@@ -1,8 +1,8 @@
 # syntax=docker/dockerfile:1.7
-FROM node:26-bookworm-slim AS base
+FROM node:24-bookworm-slim AS base
 ENV PNPM_HOME="/pnpm"
 ENV PATH="$PNPM_HOME:$PATH"
-RUN corepack enable && corepack prepare pnpm@12.16.1 --activate
+RUN npm install -g pnpm@12.16.1
 WORKDIR /app
 
 FROM base AS deps
@@ -27,7 +27,7 @@ RUN MYSQL_HOST=build-only.invalid \
     CRON_SECRET=build-only-placeholder-cron-never-used-at-runtime \
     pnpm build
 
-FROM node:26-bookworm-slim AS runner
+FROM node:24-bookworm-slim AS runner
 WORKDIR /app
 ENV NODE_ENV=production
 ENV NEXT_TELEMETRY_DISABLED=1

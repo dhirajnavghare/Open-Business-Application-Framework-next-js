@@ -70,6 +70,7 @@ export function registerBillingHooks() {
       tenantId: payload.tenantId,
       invoiceId,
       description: `Freight Charges — ${payload.lrNumber} (${payload.description})`,
+      hsnSac: "996511",
       qty: "1.0000",
       unit: "TRIP",
       rate: payload.totalFreight,

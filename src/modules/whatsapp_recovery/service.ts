@@ -47,7 +47,7 @@ export async function dispatchReminderRecord(params: {
   const normalizedAmt = toMoneyString(params.amountDue);
   const upiLink =
     params.includeUpiQrLink && profile?.upiVpa
-      ? `upi://pay?pa=${encodeBoundedParam(profile.upiVpa, 120)}&pn=${encodeBoundedParam(businessName, 180)}&am=${encodeURIComponent(normalizedAmt)}&cu=INR&tn=${encodeBoundedParam(params.refNumber, 80)}`.slice(0, 500)
+      ? `upi://pay?pa=${encodeBoundedParam(profile.upiVpa, 120)}&pn=${encodeBoundedParam(businessName, 180)}&am=${encodeURIComponent(normalizedAmt)}&cu=INR&tn=${encodeBoundedParam(params.refNumber, 80)}`
       : null;
 
   const messageText = buildMultilingualReminder({
@@ -60,7 +60,13 @@ export async function dispatchReminderRecord(params: {
     upiLink,
   });
 
-  const cleanPhone = params.phone.replace(/[^\d]/g, "");
+  // Normalize Indian 10-digit and 0-prefixed 11-digit mobile numbers to E.164 (91XXXXXXXXXX)
+  let cleanPhone = params.phone.replace(/[^\d]/g, "");
+  if (cleanPhone.length === 11 && cleanPhone.startsWith("0") && /^[6-9]/.test(cleanPhone[1] ?? "")) {
+    cleanPhone = `91${cleanPhone.slice(1)}`;
+  } else if (cleanPhone.length === 10 && /^[6-9]/.test(cleanPhone)) {
+    cleanPhone = `91${cleanPhone}`;
+  }
   if (cleanPhone.length < 10 || cleanPhone.length > 15) {
     throw new Error("Party does not have a valid WhatsApp phone number (10–15 digits).");
   }
@@ -103,8 +109,12 @@ export async function dispatchReminderRecord(params: {
         providerMessageId = json.messages?.[0]?.id ?? null;
         sentAt = new Date();
       } else {
+        const bodySnippet = await resp
+          .text()
+          .then((t) => t.replace(/[\r\n]+/g, " ").slice(0, 220))
+          .catch(() => "");
         status = "FAILED";
-        error = `Meta API HTTP ${resp.status}`;
+        error = bodySnippet ? `Meta API HTTP ${resp.status}: ${bodySnippet}` : `Meta API HTTP ${resp.status}`;
       }
     } catch (err) {
       status = "FAILED";
@@ -135,5 +145,5 @@ export async function dispatchReminderRecord(params: {
     createdBy: params.actorUserId,
   });
 
-  return { id, status, provider, waMeLink };
+  return { id, status, provider, waMeLink, error };
 }

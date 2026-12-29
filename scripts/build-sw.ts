@@ -4,11 +4,23 @@ import path from "node:path";
 import fs from "node:fs";
 
 function buildPrecacheManifest(): Array<{ url: string; revision: string }> {
-  const versionHash = crypto
-    .createHash("sha256")
-    .update(fs.readFileSync(path.resolve(process.cwd(), "package.json"), "utf8"))
-    .digest("hex")
-    .slice(0, 12);
+  const hash = crypto.createHash("sha256");
+  const revInputs = [
+    "package.json",
+    "src/sw/service-worker.ts",
+    "src/app/offline/page.tsx",
+    "src/app/manifest.ts",
+    "src/app/icon.tsx",
+    "src/app/icon-512.tsx",
+  ];
+  for (const rel of revInputs) {
+    const full = path.resolve(process.cwd(), rel);
+    if (fs.existsSync(full)) {
+      hash.update(rel);
+      hash.update(fs.readFileSync(full));
+    }
+  }
+  const versionHash = hash.digest("hex").slice(0, 12);
 
   return [
     { url: "/offline", revision: versionHash },

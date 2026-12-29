@@ -5,7 +5,7 @@
  */
 const DANGEROUS_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
-export function parseCsvMatrix(csvText: string, maxRows = 205): string[][] {
+export function parseCsvMatrix(csvText: string, maxRows = 205, maxFieldLength = 16384): string[][] {
   const rows: string[][] = [];
   let row: string[] = [];
   let field = "";
@@ -19,11 +19,17 @@ export function parseCsvMatrix(csvText: string, maxRows = 205): string[][] {
 
     if (inQuotes) {
       if (ch === '"' && next === '"') {
+        if (field.length >= maxFieldLength) {
+          throw new Error("CSV field exceeds maximum allowed length.");
+        }
         field += '"';
         i++;
       } else if (ch === '"') {
         inQuotes = false;
       } else {
+        if (field.length >= maxFieldLength) {
+          throw new Error("CSV field exceeds maximum allowed length.");
+        }
         field += ch;
       }
       continue;
@@ -48,6 +54,9 @@ export function parseCsvMatrix(csvText: string, maxRows = 205): string[][] {
       field = "";
       if (rows.length >= maxRows) return rows;
     } else {
+      if (field.length >= maxFieldLength) {
+        throw new Error("CSV field exceeds maximum allowed length.");
+      }
       field += ch;
     }
   }
@@ -88,7 +97,7 @@ export function parseCsvObjects(
  */
 export function escapeCsvCell(value: unknown): string {
   const raw = value === null || value === undefined ? "" : String(value);
-  const safe = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+  const safe = /^\s*[=+\-@|]/.test(raw) || /^[\t\r]/.test(raw) ? `'${raw}` : raw;
   if (/[",\r\n]/.test(safe)) {
     return `"${safe.replace(/"/g, '""')}"`;
   }
@@ -107,9 +116,10 @@ export function downloadCsv(filename: string, headers: string[], rows: unknown[]
   const csv = buildCsvContent(headers, rows);
   const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
   const url = URL.createObjectURL(blob);
+  const safeBase = filename.replace(/[^a-zA-Z0-9._-]/g, "_").replace(/^\.+/, "") || "export";
   const link = document.createElement("a");
   link.href = url;
-  link.download = filename.endsWith(".csv") ? filename : `${filename}.csv`;
+  link.download = safeBase.endsWith(".csv") ? safeBase : `${safeBase}.csv`;
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);

@@ -43,11 +43,12 @@ export function proxy(request: NextRequest) {
 
   const isDev = process.env.NODE_ENV !== "production";
   const isProd = process.env.NODE_ENV === "production";
+  const trustProxy =
+    process.env.TRUST_PROXY_HEADERS === "true" || process.env.TRUST_PROXY_HEADERS === "1";
   const isHttps =
     isProd &&
     (request.nextUrl.protocol === "https:" ||
-      (process.env.TRUST_PROXY_HEADERS === "true" &&
-        request.headers.get("x-forwarded-proto") === "https") ||
+      (trustProxy && request.headers.get("x-forwarded-proto") === "https") ||
       Boolean(process.env.APP_URL?.startsWith("https://")));
   const csp = [
     "default-src 'self'",

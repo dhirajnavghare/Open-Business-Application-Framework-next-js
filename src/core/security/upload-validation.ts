@@ -16,7 +16,16 @@ export type AllowedMimeType = (typeof ALLOWED_UPLOAD_MIME_TYPES)[number];
 const MAGIC_SIGNATURES: Array<{ mime: AllowedMimeType; test: (b: Buffer) => boolean }> = [
   {
     mime: "image/png",
-    test: (b) => b.length >= 8 && b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47,
+    test: (b) =>
+      b.length >= 8 &&
+      b[0] === 0x89 &&
+      b[1] === 0x50 &&
+      b[2] === 0x4e &&
+      b[3] === 0x47 &&
+      b[4] === 0x0d &&
+      b[5] === 0x0a &&
+      b[6] === 0x1a &&
+      b[7] === 0x0a,
   },
   {
     mime: "image/jpeg",
@@ -68,13 +77,23 @@ export function detectAndValidateMime(
     }
   }
   if (declaredMime === "text/csv") {
-    // Reject binary null bytes and obvious HTML/SVG polyglot markers
+    // Reject binary null bytes, UTF-16 BOMs, and HTML/SVG/XML polyglot payloads across the full file
     if (buffer.includes(0x00)) {
       return { ok: false, reason: "CSV file contains binary bytes." };
     }
-    const textSample = buffer.subarray(0, Math.min(16384, buffer.length)).toString("utf8").toLowerCase();
-    if (/(?:<!doctype\s+html|<html\b|<svg\b|<script\b|<iframe\b|<object\b)/i.test(textSample)) {
-      return { ok: false, reason: "HTML/SVG content rejected for CSV upload." };
+    if (
+      buffer.length >= 2 &&
+      ((buffer[0] === 0xff && buffer[1] === 0xfe) || (buffer[0] === 0xfe && buffer[1] === 0xff))
+    ) {
+      return { ok: false, reason: "UTF-16 encoded CSV files are not supported; upload UTF-8." };
+    }
+    const textFull = buffer.toString("utf8");
+    if (
+      /(?:<!doctype\s+html|<\?xml\b|<html\b|<body\b|<svg\b|<script\b|<iframe\b|<object\b|<embed\b|<meta\b|<form\b|<img\b)/i.test(
+        textFull,
+      )
+    ) {
+      return { ok: false, reason: "HTML/SVG/XML content rejected for CSV upload." };
     }
     return { ok: true, mime: "text/csv", ext: "csv" };
   }
@@ -98,7 +117,7 @@ export function signDownloadToken(
   userId = "any",
 ): string {
   const exp = Math.floor(Date.now() / 1000) + ttlSeconds;
-  const payload = `${attachmentId}.${tenantId}.${userId}.${exp}`;
+  const payload = JSON.stringify([attachmentId, tenantId, userId, exp]);
   const sig = nodeCrypto
     .createHmac("sha256", deriveDownloadSigningKey())
     .update(payload)
@@ -118,9 +137,10 @@ export function verifyDownloadToken(
   if (!expStr || !sig || !/^\d+$/.test(expStr)) return false;
   const exp = Number(expStr);
   if (!Number.isSafeInteger(exp) || exp < Math.floor(Date.now() / 1000)) return false;
+  const payload = JSON.stringify([attachmentId, tenantId, userId, exp]);
   const expected = nodeCrypto
     .createHmac("sha256", deriveDownloadSigningKey())
-    .update(`${attachmentId}.${tenantId}.${userId}.${exp}`)
+    .update(payload)
     .digest("base64url");
   return timingSafeEqualStr(sig, expected);
 }

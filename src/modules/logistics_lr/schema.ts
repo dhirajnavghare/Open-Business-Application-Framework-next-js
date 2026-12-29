@@ -64,6 +64,7 @@ export const modLogisticsLrs = mysqlTable(
   (t) => [
     uniqueIndex("uq_mod_log_lr_num").on(t.tenantId, t.lrNumber),
     index("idx_mod_log_lr_status").on(t.tenantId, t.status, t.lrDate),
+    index("idx_mod_log_lrs_invoice").on(t.tenantId, t.invoiceId),
     index("idx_mod_log_lr_parties").on(t.tenantId, t.consignorId, t.consigneeId),
   ],
 );

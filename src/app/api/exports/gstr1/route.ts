@@ -1,6 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { unstable_rethrow } from "next/navigation";
-import { and, asc, eq, gte, inArray, lt } from "drizzle-orm";
+import { and, asc, count, eq, gte, inArray, lt, sql } from "drizzle-orm";
 import { db } from "@/db";
 import {
   coreParties,
@@ -16,12 +16,15 @@ import { logger } from "@/lib/logger";
 import { buildGstr1Report, gstr1ToCsv } from "@/modules/billing/gstr1";
 
 const MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
+const MAX_EXPORT_INVOICES = 10_000;
+const CHUNK_SIZE = 400;
 
 /**
  * Authenticated GST compliance export (`GSTR-1` B2B/B2CS/Exempt/HSN + pre-flight checks).
  * - Requires `finalize` permission on `billing` (owner, admin, accountant, platform_admin).
- * - Never accessible to `portal_client` or read-only staff.
- * - Decrypts tenant/buyer GSTIN strictly server-side and records an audit log entry.
+ * - Filters by `COALESCE(finalized_at, issue_date)` so month-end drafts appear in their filing period.
+ * - Fails closed if GSTIN decryption fails (never silently downgrades B2B to B2CS).
+ * - Queries all non-DRAFT/non-CANCELLED rows with chunked `inArray` (no silent 1,000-row truncation).
  */
 export async function GET(request: NextRequest) {
   try {
@@ -33,7 +36,8 @@ export async function GET(request: NextRequest) {
       rateLimitWindowMs: 60_000,
     });
 
-    const rawMonth = request.nextUrl.searchParams.get("month") ?? todayIsoIst().slice(0, 7);
+    const rawParam = request.nextUrl.searchParams.get("month");
+    const rawMonth = rawParam === null ? todayIsoIst().slice(0, 7) : rawParam.trim();
     if (!MONTH_RE.test(rawMonth)) {
       return NextResponse.json({ error: "Invalid month parameter. Expected YYYY-MM." }, { status: 400 });
     }
@@ -44,6 +48,7 @@ export async function GET(request: NextRequest) {
     const nextMonth = m === 12 ? 1 : m! + 1;
     const startUtc = new Date(`${rawMonth}-01T00:00:00+05:30`);
     const endUtc = new Date(`${nextYear}-${String(nextMonth).padStart(2, "0")}-01T00:00:00+05:30`);
+    const effectiveDateExpr = sql`COALESCE(${modBillingInvoices.finalizedAt}, ${modBillingInvoices.issueDate})`;
 
     const [profile] = await db
       .select({
@@ -54,47 +59,77 @@ export async function GET(request: NextRequest) {
       .where(eq(tenantProfiles.tenantId, ctx.tenantId))
       .limit(1);
 
+    const [skippedRow] = await db
+      .select({ value: count() })
+      .from(modBillingInvoices)
+      .where(
+        and(
+          eq(modBillingInvoices.tenantId, ctx.tenantId),
+          inArray(modBillingInvoices.status, ["DRAFT", "CANCELLED"]),
+          gte(effectiveDateExpr, startUtc),
+          lt(effectiveDateExpr, endUtc),
+        ),
+      );
+
     const invRows = await db
       .select()
       .from(modBillingInvoices)
       .where(
         and(
           eq(modBillingInvoices.tenantId, ctx.tenantId),
-          gte(modBillingInvoices.issueDate, startUtc),
-          lt(modBillingInvoices.issueDate, endUtc),
+          inArray(modBillingInvoices.status, ["FINALIZED", "PARTIAL", "PAID"]),
+          gte(effectiveDateExpr, startUtc),
+          lt(effectiveDateExpr, endUtc),
         ),
       )
-      .orderBy(asc(modBillingInvoices.issueDate), asc(modBillingInvoices.invoiceNumber))
-      .limit(1000);
+      .orderBy(asc(effectiveDateExpr), asc(modBillingInvoices.invoiceNumber))
+      .limit(MAX_EXPORT_INVOICES + 1);
+
+    if (invRows.length > MAX_EXPORT_INVOICES) {
+      return NextResponse.json(
+        { error: `Export exceeds ${MAX_EXPORT_INVOICES} invoices for ${rawMonth}. Contact support for batch export.` },
+        { status: 422 },
+      );
+    }
 
     const invIds = invRows.map((i) => i.id);
     const partyIds = Array.from(new Set(invRows.map((i) => i.partyId)));
 
-    const [lineRows, partyRows] = await Promise.all([
-      invIds.length
-        ? db
-            .select()
-            .from(modBillingInvoiceLines)
-            .where(
-              and(
-                eq(modBillingInvoiceLines.tenantId, ctx.tenantId),
-                inArray(modBillingInvoiceLines.invoiceId, invIds),
-              ),
-            )
-            .orderBy(asc(modBillingInvoiceLines.sortOrder))
-        : Promise.resolve([]),
-      partyIds.length
-        ? db
-            .select({
-              id: coreParties.id,
-              name: coreParties.name,
-              stateCode: coreParties.stateCode,
-              gstinEncrypted: coreParties.gstinEncrypted,
-            })
-            .from(coreParties)
-            .where(and(eq(coreParties.tenantId, ctx.tenantId), inArray(coreParties.id, partyIds)))
-        : Promise.resolve([]),
-    ]);
+    const lineRows: Array<typeof modBillingInvoiceLines.$inferSelect> = [];
+    for (let i = 0; i < invIds.length; i += CHUNK_SIZE) {
+      const chunk = invIds.slice(i, i + CHUNK_SIZE);
+      const rows = await db
+        .select()
+        .from(modBillingInvoiceLines)
+        .where(
+          and(
+            eq(modBillingInvoiceLines.tenantId, ctx.tenantId),
+            inArray(modBillingInvoiceLines.invoiceId, chunk),
+          ),
+        )
+        .orderBy(asc(modBillingInvoiceLines.sortOrder));
+      lineRows.push(...rows);
+    }
+
+    const partyRows: Array<{
+      id: string;
+      name: string;
+      stateCode: string | null;
+      gstinEncrypted: string | null;
+    }> = [];
+    for (let i = 0; i < partyIds.length; i += CHUNK_SIZE) {
+      const chunk = partyIds.slice(i, i + CHUNK_SIZE);
+      const rows = await db
+        .select({
+          id: coreParties.id,
+          name: coreParties.name,
+          stateCode: coreParties.stateCode,
+          gstinEncrypted: coreParties.gstinEncrypted,
+        })
+        .from(coreParties)
+        .where(and(eq(coreParties.tenantId, ctx.tenantId), inArray(coreParties.id, chunk)));
+      partyRows.push(...rows);
+    }
 
     const partyMap = new Map(partyRows.map((p) => [p.id, p]));
     const linesByInv = new Map<string, typeof lineRows>();
@@ -104,13 +139,14 @@ export async function GET(request: NextRequest) {
       linesByInv.set(l.invoiceId, list);
     }
 
+    // Fail closed if GSTIN decryption fails — never silently misclassify B2B as B2CS
     const decryptedSupplierGstin = profile?.gstinEncrypted
       ? await decryptFieldForTenant(profile.gstinEncrypted, {
           tenantId: ctx.tenantId,
           tableName: "tenant_profiles",
           recordId: ctx.tenantId,
           columnName: "gstin_encrypted",
-        }).catch(() => null)
+        })
       : null;
 
     const decryptedPartyGstins = new Map<string, string | null>();
@@ -124,7 +160,7 @@ export async function GET(request: NextRequest) {
         tableName: "core_parties",
         recordId: p.id,
         columnName: "gstin_encrypted",
-      }).catch(() => null);
+      });
       decryptedPartyGstins.set(p.id, val);
     }
 
@@ -132,6 +168,7 @@ export async function GET(request: NextRequest) {
       period: rawMonth,
       supplierGstin: decryptedSupplierGstin,
       supplierStateCode: profile?.stateCode ?? null,
+      initialSkippedCount: Number(skippedRow?.value ?? 0),
       invoices: invRows.map((inv) => {
         const party = partyMap.get(inv.partyId);
         return {
@@ -139,11 +176,14 @@ export async function GET(request: NextRequest) {
           invoiceType: inv.invoiceType,
           taxMode: inv.taxMode,
           status: inv.status,
-          issueDateIso: todayIsoIst(inv.issueDate),
+          issueDateIso: todayIsoIst(inv.finalizedAt ?? inv.issueDate),
           partyName: party?.name ?? "Customer",
           partyGstin: decryptedPartyGstins.get(inv.partyId) ?? null,
-          partyStateCode: party?.stateCode ?? null,
+          // Prefer immutable invoice snapshot over live party stateCode
+          partyStateCode: inv.placeOfSupplyStateCode ?? party?.stateCode ?? null,
           subtotal: inv.subtotal,
+          discountTotal: inv.discountTotal,
+          roundOff: inv.roundOff,
           cgstTotal: inv.cgstTotal,
           sgstTotal: inv.sgstTotal,
           igstTotal: inv.igstTotal,
@@ -177,27 +217,33 @@ export async function GET(request: NextRequest) {
         period: rawMonth,
         format,
         includedInvoices: report.summary.includedInvoices,
+        excludedPattiOrNonGst: report.summary.excludedPattiOrNonGst,
         warningsCount: report.warnings.length,
       },
     });
 
+    const commonHeaders = {
+      "X-Content-Type-Options": "nosniff",
+      "Cache-Control": "no-store, private",
+      "X-OBAF-GSTR1-Included": String(report.summary.includedInvoices),
+      "X-OBAF-GSTR1-Warnings": String(report.warnings.length),
+    };
+
     if (format === "csv") {
       return new NextResponse(gstr1ToCsv(report), {
         headers: {
+          ...commonHeaders,
           "Content-Type": "text/csv; charset=utf-8",
           "Content-Disposition": `attachment; filename="gstr1-${rawMonth}.csv"`,
-          "X-Content-Type-Options": "nosniff",
-          "Cache-Control": "no-store, private",
         },
       });
     }
 
     return new NextResponse(JSON.stringify(report, null, 2), {
       headers: {
+        ...commonHeaders,
         "Content-Type": "application/json; charset=utf-8",
         "Content-Disposition": `attachment; filename="gstr1-${rawMonth}.json"`,
-        "X-Content-Type-Options": "nosniff",
-        "Cache-Control": "no-store, private",
       },
     });
   } catch (err) {
@@ -206,6 +252,6 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: err.message }, { status: err.statusCode });
     }
     logger.error({ err }, "GSTR-1 export failed");
-    return NextResponse.json({ error: "Failed to build GSTR-1 export." }, { status: 500 });
+    return NextResponse.json({ error: "Failed to build GSTR-1 export (check encrypted GSTIN integrity)." }, { status: 500 });
   }
 }

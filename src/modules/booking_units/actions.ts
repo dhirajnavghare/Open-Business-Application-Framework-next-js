@@ -293,10 +293,19 @@ export async function confirmUnitHoldAction(rawBookingId: string) {
         .update(modUnitsBookings)
         .set({ status: "EXPIRED", updatedAt: new Date() })
         .where(eq(modUnitsBookings.id, bkg.id));
-      await tx
-        .update(modUnitsItems)
-        .set({ status: "AVAILABLE", updatedAt: new Date() })
-        .where(and(eq(modUnitsItems.id, unit.id), eq(modUnitsItems.tenantId, ctx.tenantId)));
+      const remainingActive = await tx
+        .select({ id: modUnitsBookings.id, status: modUnitsBookings.status })
+        .from(modUnitsBookings)
+        .where(and(eq(modUnitsBookings.unitId, unit.id), eq(modUnitsBookings.tenantId, ctx.tenantId)));
+      const hasOtherActive = remainingActive.some(
+        (r) => r.id !== bkg.id && (r.status === "HELD" || r.status === "CONFIRMED"),
+      );
+      if (!hasOtherActive) {
+        await tx
+          .update(modUnitsItems)
+          .set({ status: "AVAILABLE", updatedAt: new Date() })
+          .where(and(eq(modUnitsItems.id, unit.id), eq(modUnitsItems.tenantId, ctx.tenantId)));
+      }
       await appendAuditLog(
         {
           tenantId: ctx.tenantId,
@@ -388,6 +397,91 @@ export async function confirmUnitHoldAction(rawBookingId: string) {
 
   revalidatePath("/units");
   return res;
+}
+
+/**
+ * Checks out or vacates a CONFIRMED occupancy booking (SEAT/BED/ROOM) or cancels a confirmed hold.
+ * Refuses to vacate SOLD plots via routine checkout.
+ */
+export async function checkoutBookingAction(rawBookingId: string, mode: "CHECKOUT" | "CANCEL" = "CHECKOUT") {
+  const ctx = await requireActionContext({
+    moduleKey: "booking_units",
+    permission: "write",
+    rateLimitBucket: "units:checkout",
+  });
+  const bookingId = uuidSchema.parse(rawBookingId);
+  const nextStatus = mode === "CANCEL" ? "CANCELLED" : "CHECKED_OUT";
+
+  await db.transaction(async (tx) => {
+    await tx.select({ id: tenants.id }).from(tenants).where(eq(tenants.id, ctx.tenantId)).limit(1).for("update");
+    const [peek] = await tx
+      .select({ unitId: modUnitsBookings.unitId })
+      .from(modUnitsBookings)
+      .where(and(eq(modUnitsBookings.id, bookingId), eq(modUnitsBookings.tenantId, ctx.tenantId)))
+      .limit(1);
+    if (!peek) throw new Error("Booking not found.");
+
+    const [unit] = await tx
+      .select()
+      .from(modUnitsItems)
+      .where(and(eq(modUnitsItems.id, peek.unitId), eq(modUnitsItems.tenantId, ctx.tenantId)))
+      .limit(1)
+      .for("update");
+    if (!unit) throw new Error("Unit not found.");
+
+    const [bkg] = await tx
+      .select()
+      .from(modUnitsBookings)
+      .where(and(eq(modUnitsBookings.id, bookingId), eq(modUnitsBookings.tenantId, ctx.tenantId)))
+      .limit(1)
+      .for("update");
+    if (!bkg) throw new Error("Booking not found.");
+    if (bkg.status !== "CONFIRMED") {
+      throw new Error(`Only CONFIRMED bookings can be checked out/cancelled (current: "${bkg.status}").`);
+    }
+    if (bkg.bookingType === "PLOT_SALE" && mode === "CHECKOUT") {
+      throw new Error("Sold plots cannot be checked out; cancel with admin review if reversing a sale.");
+    }
+
+    const now = new Date();
+    await tx
+      .update(modUnitsBookings)
+      .set({ status: nextStatus, endDate: now, updatedAt: now })
+      .where(eq(modUnitsBookings.id, bkg.id));
+
+    const remainingActive = await tx
+      .select({ id: modUnitsBookings.id, status: modUnitsBookings.status })
+      .from(modUnitsBookings)
+      .where(and(eq(modUnitsBookings.unitId, unit.id), eq(modUnitsBookings.tenantId, ctx.tenantId)));
+    const hasOtherActive = remainingActive.some(
+      (r) => r.id !== bkg.id && (r.status === "HELD" || r.status === "CONFIRMED"),
+    );
+    if (!hasOtherActive) {
+      await tx
+        .update(modUnitsItems)
+        .set({ status: "AVAILABLE", updatedAt: now })
+        .where(and(eq(modUnitsItems.id, unit.id), eq(modUnitsItems.tenantId, ctx.tenantId)));
+    }
+
+    await appendAuditLog(
+      {
+        tenantId: ctx.tenantId,
+        actorUserId: ctx.userId,
+        actorRole: ctx.tenantRole,
+        action: mode === "CANCEL" ? "booking.cancelled" : "booking.checked_out",
+        resourceType: "mod_units_booking",
+        resourceId: bkg.id,
+        ipAddress: ctx.ipAddress,
+        userAgent: ctx.userAgent,
+        payload: { bookingNumber: bkg.bookingNumber, unitCode: unit.code, previousStatus: bkg.status },
+      },
+      tx,
+    );
+  });
+
+  revalidatePath("/units");
+  revalidatePath("/dashboard");
+  return { ok: true, status: nextStatus };
 }
 
 const meterSchema = z

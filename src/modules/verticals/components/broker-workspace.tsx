@@ -382,10 +382,10 @@ export function BrokerWorkspace({
                                 <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" /> Settle
                               </Button>
                             ) : (
-                              <span className="text-xs text-slate-400">Open</span>
+                              <span className="text-xs text-slate-600">Open</span>
                             )
                           ) : (
-                            <span className="text-xs text-slate-400">Paid</span>
+                            <span className="text-xs text-slate-600">Paid</span>
                           )}
                         </TableCell>
                       </TableRow>
@@ -512,10 +512,10 @@ export function BrokerWorkspace({
                                   Reconcile
                                 </Button>
                               ) : (
-                                <span className="text-xs text-slate-400">Pending</span>
+                                <span className="text-xs text-slate-600">Pending</span>
                               )
                             ) : (
-                              <span className="text-xs text-slate-400">Done</span>
+                              <span className="text-xs text-slate-600">Done</span>
                             )}
                           </TableCell>
                         </TableRow>
