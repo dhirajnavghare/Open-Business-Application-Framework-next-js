@@ -39,7 +39,7 @@ import { maskSensitive } from "@/lib/utils";
  * Idempotent OBAF seed script:
  * - Verifies boot crypto self-test
  * - Registers platform master PQC key metadata
- * - Upserts all 12 Industry Presets
+ * - Upserts all 41 Industry Presets
  * - Seeds Platform Admin user (`SEED_ADMIN_EMAIL` / `SEED_ADMIN_PASSWORD`)
  * - Seeds 4 live demo tenants:
  *   1. `acme-billing` (billing_only)
@@ -253,7 +253,7 @@ async function main() {
       },
     });
 
-  // Seed all 12 Industry Presets
+  // Seed all built-in Industry Presets (keep template fields synchronized across upgrades)
   for (const p of INDUSTRY_PRESETS) {
     await db
       .insert(industryPresets)
@@ -276,9 +276,17 @@ async function main() {
       .onDuplicateKeyUpdate({
         set: {
           name: p.name,
+          category: p.category,
           description: p.description,
           modulesJson: p.modules,
           terminologyJson: p.terminology,
+          defaultPoliciesJson: p.defaultPolicies as Record<string, Record<string, unknown>>,
+          customFieldsJson: p.customFields,
+          defaultPrintTemplate: p.defaultPrintTemplate,
+          defaultLandingPath: p.defaultLandingPath,
+          taxMode: p.taxMode,
+          primaryColor: p.primaryColor,
+          accentColor: p.accentColor,
         },
       });
   }

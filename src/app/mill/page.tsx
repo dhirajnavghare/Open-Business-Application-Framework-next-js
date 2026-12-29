@@ -12,7 +12,8 @@ export default async function MillPage() {
     .select()
     .from(modMillRuns)
     .where(eq(modMillRuns.tenantId, ctx.tenantId))
-    .orderBy(desc(modMillRuns.createdAt));
+    .orderBy(desc(modMillRuns.createdAt))
+    .limit(100);
 
   return (
     <MillWorkspace

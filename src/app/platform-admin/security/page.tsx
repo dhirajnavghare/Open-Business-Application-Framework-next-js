@@ -1,4 +1,4 @@
-import { count } from "drizzle-orm";
+import { count, desc } from "drizzle-orm";
 import { ShieldCheck, Lock, Cpu } from "lucide-react";
 import { db } from "@/db";
 import { coreAuditLogs, tenantCryptoKeys, tenants } from "@/db/schema";
@@ -12,7 +12,7 @@ export default async function PlatformSecurityPage() {
   const inventory = getCryptoInventory();
   const keySummary = getPublicPlatformKeySummary();
 
-  const tenantRows = await db.select().from(tenants);
+  const tenantRows = await db.select().from(tenants).orderBy(desc(tenants.createdAt)).limit(200);
   const keyRows = await db
     .select({
       tenantId: tenantCryptoKeys.tenantId,

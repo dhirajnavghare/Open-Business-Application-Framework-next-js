@@ -55,7 +55,7 @@ const provisionTenantSchema = z
     upiVpa: z.string().max(120).optional().default(""),
     ownerName: z.string().min(2).max(120),
     ownerEmail: z.string().email().max(190),
-    ownerPassword: z.string().min(8).max(128),
+    ownerPassword: z.string().min(12).max(128),
     modules: z.array(z.string()).max(20).optional(),
   })
   .strict();
@@ -370,57 +370,76 @@ export async function updateModuleConfigAction(rawInput: unknown) {
   if (!isValidModuleKey(input.moduleKey)) {
     throw new Error(`Invalid module key: ${input.moduleKey}`);
   }
-  const [tenant] = await db
-    .select({ id: tenants.id })
-    .from(tenants)
-    .where(eq(tenants.id, input.tenantId))
-    .limit(1);
-  if (!tenant) throw new Error("Tenant not found.");
-
   const manifest = MODULE_MANIFESTS[input.moduleKey];
-  const parsedConfig = manifest.configSchema.parse(input.config);
-
-  const [existing] = await db
-    .select()
-    .from(tenantModules)
-    .where(
-      and(
-        eq(tenantModules.tenantId, input.tenantId),
-        eq(tenantModules.moduleKey, input.moduleKey),
-      ),
-    )
-    .limit(1);
-
-  if (existing) {
-    await db
-      .update(tenantModules)
-      .set({ configJson: parsedConfig, updatedBy: admin.userId, updatedAt: new Date() })
-      .where(eq(tenantModules.id, existing.id));
-  } else {
-    await db.insert(tenantModules).values({
-      id: nodeCrypto.randomUUID(),
-      tenantId: input.tenantId,
-      moduleKey: input.moduleKey,
-      enabled: false,
-      configJson: parsedConfig,
-      updatedBy: admin.userId,
-    });
-  }
-
+  const sanitizedIncoming = { ...input.config };
+  delete sanitizedIncoming.integrationTokenHash;
+  delete sanitizedIncoming.integrationTokenPrefix;
+  const parsedConfig = manifest.configSchema.parse(sanitizedIncoming);
   const safeAuditConfig = { ...parsedConfig };
-  if ("integrationTokenHash" in safeAuditConfig) {
-    safeAuditConfig.integrationTokenHash = "[REDACTED]";
-  }
-  await appendAuditLog({
-    tenantId: input.tenantId,
-    actorUserId: admin.userId,
-    actorRole: "platform_admin",
-    action: "module.config_updated",
-    resourceType: "tenant_module",
-    resourceId: input.moduleKey,
-    ipAddress: admin.ipAddress,
-    userAgent: admin.userAgent,
-    payload: { moduleKey: input.moduleKey, config: safeAuditConfig },
+
+  await db.transaction(async (tx) => {
+    // Lock tenant row & module row inside tx so concurrent rotateDeviceKeyAction never clobbers keys
+    const [tenant] = await tx
+      .select({ id: tenants.id })
+      .from(tenants)
+      .where(eq(tenants.id, input.tenantId))
+      .limit(1)
+      .for("update");
+    if (!tenant) throw new Error("Tenant not found.");
+
+    const [existing] = await tx
+      .select()
+      .from(tenantModules)
+      .where(
+        and(
+          eq(tenantModules.tenantId, input.tenantId),
+          eq(tenantModules.moduleKey, input.moduleKey),
+        ),
+      )
+      .limit(1)
+      .for("update");
+
+    const existingCfg = (existing?.configJson ?? {}) as Record<string, unknown>;
+    const configToPersist: Record<string, unknown> = {
+      ...parsedConfig,
+      ...(typeof existingCfg.integrationTokenHash === "string"
+        ? { integrationTokenHash: existingCfg.integrationTokenHash }
+        : {}),
+      ...(typeof existingCfg.integrationTokenPrefix === "string"
+        ? { integrationTokenPrefix: existingCfg.integrationTokenPrefix }
+        : {}),
+    };
+
+    if (existing) {
+      await tx
+        .update(tenantModules)
+        .set({ configJson: configToPersist, updatedBy: admin.userId, updatedAt: new Date() })
+        .where(eq(tenantModules.id, existing.id));
+    } else {
+      await tx.insert(tenantModules).values({
+        id: nodeCrypto.randomUUID(),
+        tenantId: input.tenantId,
+        moduleKey: input.moduleKey,
+        enabled: false,
+        configJson: configToPersist,
+        updatedBy: admin.userId,
+      });
+    }
+
+    await appendAuditLog(
+      {
+        tenantId: input.tenantId,
+        actorUserId: admin.userId,
+        actorRole: "platform_admin",
+        action: "module.config_updated",
+        resourceType: "tenant_module",
+        resourceId: input.moduleKey,
+        ipAddress: admin.ipAddress,
+        userAgent: admin.userAgent,
+        payload: { moduleKey: input.moduleKey, config: safeAuditConfig },
+      },
+      tx,
+    );
   });
 
   updateTag(tenantConfigTag(input.tenantId));

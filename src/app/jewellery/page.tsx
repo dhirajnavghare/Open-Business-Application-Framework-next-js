@@ -9,8 +9,8 @@ export default async function JewelleryPage() {
   const { ctx, blueprint } = await requireModule("jewellery_ledger");
   const cfg = (blueprint.moduleConfigs.jewellery_ledger ?? {}) as Record<string, unknown>;
   const [txns, schemes] = await Promise.all([
-    db.select().from(modJewelKarigarTxns).where(eq(modJewelKarigarTxns.tenantId, ctx.tenantId)).orderBy(desc(modJewelKarigarTxns.createdAt)),
-    db.select().from(modJewelSchemes).where(eq(modJewelSchemes.tenantId, ctx.tenantId)).orderBy(desc(modJewelSchemes.createdAt)),
+    db.select().from(modJewelKarigarTxns).where(eq(modJewelKarigarTxns.tenantId, ctx.tenantId)).orderBy(desc(modJewelKarigarTxns.createdAt)).limit(100),
+    db.select().from(modJewelSchemes).where(eq(modJewelSchemes.tenantId, ctx.tenantId)).orderBy(desc(modJewelSchemes.createdAt)).limit(100),
   ]);
 
   return (

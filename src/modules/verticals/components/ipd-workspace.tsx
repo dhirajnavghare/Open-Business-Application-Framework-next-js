@@ -9,7 +9,7 @@ import { Badge, Card, CardContent, CardDescription, CardHeader, CardTitle, Table
 import { Input, Label, Select } from "@/components/ui/fields";
 import { ConfirmDialog, EmptyState, SearchInput, TabBar } from "@/components/ui/ux";
 import { downloadCsv } from "@/lib/csv";
-import { formatINR, percentOfMoney } from "@/lib/decimal";
+import { addMoney, formatINR, percentOfMoney } from "@/lib/decimal";
 import { createIpdAdmissionAction, createLabReferralAction, markLabReferralSharedAction, updateIpdStatusAction } from "../actions";
 import { DeviceKeyCard } from "./device-key-card";
 
@@ -95,8 +95,8 @@ export function IpdWorkspace({
   }, [billAmount, referralPct]);
 
   const activeBeds = admissions.filter((a) => a.status === "ADMITTED").length;
-  const totalTpaApproved = admissions.reduce((sum, a) => sum + Number(a.approvedAmount), 0);
-  const totalReferralDue = referrals.reduce((sum, r) => sum + Number(r.referralAmount), 0);
+  const totalTpaApproved = admissions.reduce((sum, a) => addMoney(sum, a.approvedAmount), "0.00");
+  const totalReferralDue = referrals.reduce((sum, r) => addMoney(sum, r.referralAmount), "0.00");
 
   const q = search.trim().toLowerCase();
   const filteredAdm = admissions.filter((a) => !q || `${a.admissionNumber} ${a.patientName} ${a.wardBed} ${a.doctorName} ${a.tpaInsurer ?? ""}`.toLowerCase().includes(q));
@@ -152,7 +152,23 @@ export function IpdWorkspace({
     });
   };
 
+  const markShared = (r: LabReferralRow) => {
+    startTransition(async () => {
+      try {
+        await markLabReferralSharedAction(r.id);
+        toast.success(`${r.sampleCode} marked as shared.`);
+        router.refresh();
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : "Could not mark report shared.");
+      }
+    });
+  };
+
   const shareLabWhatsapp = (r: LabReferralRow) => {
+    if (r.status !== "REPORT_READY") {
+      toast.warning(`Report for ${r.sampleCode} is still pending upload. Upload or ingest the report before sending "report ready".`);
+      return;
+    }
     const digits = (r.patientPhone ?? "").replace(/\D/g, "");
     if (digits.length < 10) {
       toast.error(`Add a valid 10-digit phone number for ${r.patientName} before sharing on WhatsApp.`);
@@ -162,20 +178,12 @@ export function IpdWorkspace({
     const msg = encodeURIComponent(
       `Hello ${r.patientName}, your lab report for ${r.testPanel} (Sample ${r.sampleCode}) is ready.${r.reportFileName ? ` File: ${r.reportFileName}` : ""}`,
     );
-    window.open(`https://wa.me/${phone}?text=${msg}`, "_blank", "noopener,noreferrer");
-    if (r.status === "REPORT_READY") {
-      startTransition(async () => {
-        try {
-          await markLabReferralSharedAction(r.id);
-          toast.success(`${r.sampleCode} marked as shared.`);
-          router.refresh();
-        } catch (err) {
-          toast.error(err instanceof Error ? err.message : "Could not mark report shared.");
-        }
-      });
-    } else {
-      toast.info("WhatsApp opened. Report is still pending final upload.");
+    const popup = window.open(`https://wa.me/${phone}?text=${msg}`, "_blank", "noopener,noreferrer");
+    if (!popup) {
+      toast.warning("Popup was blocked by your browser. Allow popups for this site, or click Mark Shared after sending manually.");
+      return;
     }
+    markShared(r);
   };
 
   const exportCsv = () => {
@@ -439,7 +447,7 @@ export function IpdWorkspace({
                 </div>
                 <div className="space-y-1.5">
                   <Label htmlFor="lab-pct">Referral (%)</Label>
-                  <Input id="lab-pct" type="number" step="0.1" min="0" max="50" value={referralPct} onChange={(e) => setReferralPct(e.target.value)} />
+                  <Input id="lab-pct" type="number" step="0.01" min="0" max="50" value={referralPct} onChange={(e) => setReferralPct(e.target.value)} />
                 </div>
                 <div className="flex flex-col justify-end">
                   <Button type="submit" disabled={isPending}>{isPending ? "Saving..." : `Save (${formatINR(estReferral)} comm.)`}</Button>
@@ -486,12 +494,19 @@ export function IpdWorkspace({
                           <Badge variant={r.status === "REPORT_READY" || r.status === "SHARED" ? "success" : "warning"}>{r.status}</Badge>
                         </TableCell>
                         <TableCell className="text-right">
-                          {r.status !== "SHARED" ? (
-                            <Button size="sm" variant="outline" disabled={isPending} onClick={() => shareLabWhatsapp(r)}>
-                              <MessageCircle className="h-3.5 w-3.5" aria-hidden="true" /> WhatsApp
-                            </Button>
+                          {r.status === "SHARED" ? (
+                            <span className="text-xs text-slate-500">Sent</span>
+                          ) : r.status === "REPORT_READY" ? (
+                            <div className="inline-flex items-center gap-1.5">
+                              <Button size="sm" variant="outline" disabled={isPending} onClick={() => shareLabWhatsapp(r)}>
+                                <MessageCircle className="h-3.5 w-3.5" aria-hidden="true" /> WhatsApp
+                              </Button>
+                              <Button size="sm" variant="ghost" disabled={isPending} onClick={() => markShared(r)}>
+                                Mark Sent
+                              </Button>
+                            </div>
                           ) : (
-                            <span className="text-xs text-slate-400">Sent</span>
+                            <span className="text-xs text-amber-800">Awaiting Report</span>
                           )}
                         </TableCell>
                       </TableRow>

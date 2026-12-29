@@ -1,10 +1,102 @@
 "use client";
 
-import React, { useEffect, useId, useState } from "react";
+import React, { useEffect, useId, useRef, useState } from "react";
 import { AlertCircle, HelpCircle, Info, Search, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/fields";
 import { cn } from "@/lib/utils";
+
+const FOCUSABLE_SELECTOR = [
+  "a[href]",
+  "button:not([disabled])",
+  "input:not([disabled]):not([type='hidden'])",
+  "select:not([disabled])",
+  "textarea:not([disabled])",
+  "[tabindex]:not([tabindex='-1'])",
+].join(", ");
+
+/**
+ * WCAG 2.2 AA accessible focus trap for modals, alert dialogs, drawers, and palettes.
+ * - Moves focus inside on open (or to `initialFocusRef` if provided)
+ * - Wraps Tab / Shift+Tab inside the container
+ * - Closes on Escape (when enabled)
+ * - Locks body scroll and restores focus to the triggering element on close
+ */
+export function useFocusTrap(
+  open: boolean,
+  containerRef: React.RefObject<HTMLElement | null>,
+  onClose?: () => void,
+  initialFocusRef?: React.RefObject<HTMLElement | null>,
+  allowClose = true,
+) {
+  const onCloseRef = useRef(onClose);
+  const allowCloseRef = useRef(allowClose);
+  useEffect(() => {
+    onCloseRef.current = onClose;
+    allowCloseRef.current = allowClose;
+  }, [onClose, allowClose]);
+
+  useEffect(() => {
+    if (!open) return;
+    const prevFocused =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+
+    const getFocusable = () => {
+      const root = containerRef.current;
+      if (!root) return [];
+      return Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
+        (el) => el.offsetParent !== null || el === document.activeElement,
+      );
+    };
+
+    const rafId = window.requestAnimationFrame(() => {
+      if (initialFocusRef?.current) {
+        initialFocusRef.current.focus();
+      } else {
+        const focusables = getFocusable();
+        if (focusables[0]) focusables[0].focus();
+      }
+    });
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        if (allowCloseRef.current && onCloseRef.current) {
+          e.preventDefault();
+          onCloseRef.current();
+        }
+        return;
+      }
+      if (e.key !== "Tab") return;
+      const focusables = getFocusable();
+      if (focusables.length === 0) {
+        e.preventDefault();
+        return;
+      }
+      const first = focusables[0]!;
+      const last = focusables[focusables.length - 1]!;
+      const active = document.activeElement as HTMLElement | null;
+      if (e.shiftKey) {
+        if (!active || active === first || !containerRef.current?.contains(active)) {
+          e.preventDefault();
+          last.focus();
+        }
+      } else if (!active || active === last || !containerRef.current?.contains(active)) {
+        e.preventDefault();
+        first.focus();
+      }
+    };
+
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener("keydown", onKeyDown);
+      prevFocused?.focus();
+    };
+  }, [open, containerRef, initialFocusRef]);
+}
 
 /**
  * Accessible empty state with clear next-step guidance.
@@ -54,6 +146,7 @@ export function ConfirmDialog({
   busy = false,
   onConfirm,
   onCancel,
+  children,
 }: {
   open: boolean;
   title: string;
@@ -64,24 +157,12 @@ export function ConfirmDialog({
   busy?: boolean;
   onConfirm: () => void | Promise<void>;
   onCancel: () => void;
+  children?: React.ReactNode;
 }) {
   const titleId = useId();
   const descId = useId();
-  useEffect(() => {
-    if (!open) return;
-    const prevFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !busy) onCancel();
-    };
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    window.addEventListener("keydown", onKey);
-    return () => {
-      document.body.style.overflow = prevOverflow;
-      window.removeEventListener("keydown", onKey);
-      prevFocused?.focus();
-    };
-  }, [open, busy, onCancel]);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useFocusTrap(open, dialogRef, onCancel, undefined, !busy);
 
   if (!open) return null;
 
@@ -97,6 +178,7 @@ export function ConfirmDialog({
       }}
     >
       <div
+        ref={dialogRef}
         className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
@@ -116,6 +198,7 @@ export function ConfirmDialog({
             <p id={descId} className="mt-1.5 text-sm leading-relaxed text-slate-600">
               {description}
             </p>
+            {children && <div className="mt-3">{children}</div>}
           </div>
         </div>
         <div className="mt-6 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">

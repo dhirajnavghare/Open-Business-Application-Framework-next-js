@@ -9,8 +9,8 @@ export default async function RmcPage() {
   const { ctx, blueprint } = await requireModule("rmc_supply");
   const cfg = (blueprint.moduleConfigs.rmc_supply ?? {}) as Record<string, unknown>;
   const [rows, parties] = await Promise.all([
-    db.select().from(modRmcChalans).where(eq(modRmcChalans.tenantId, ctx.tenantId)).orderBy(desc(modRmcChalans.createdAt)),
-    db.select({ id: coreParties.id, name: coreParties.name }).from(coreParties).where(eq(coreParties.tenantId, ctx.tenantId)),
+    db.select().from(modRmcChalans).where(eq(modRmcChalans.tenantId, ctx.tenantId)).orderBy(desc(modRmcChalans.createdAt)).limit(100),
+    db.select({ id: coreParties.id, name: coreParties.name }).from(coreParties).where(eq(coreParties.tenantId, ctx.tenantId)).limit(250),
   ]);
   const partyNames = new Map(parties.map((p) => [p.id, p.name]));
 

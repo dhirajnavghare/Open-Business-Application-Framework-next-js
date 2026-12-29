@@ -10,7 +10,7 @@ export default function OfflinePage() {
           <div className="flex h-14 w-14 items-center justify-center rounded-full bg-slate-100 text-slate-700">
             <WifiOff className="h-7 w-7" aria-hidden="true" />
           </div>
-          <CardTitle className="mt-3 text-xl">You are offline</CardTitle>
+          <CardTitle as="h1" className="mt-3 text-xl">You are offline</CardTitle>
           <CardDescription>
             Check your internet connection and try again to open your live workspace.
           </CardDescription>

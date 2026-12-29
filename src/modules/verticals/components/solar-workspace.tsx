@@ -9,7 +9,8 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle, Table, Table
 import { Input, Label, Select } from "@/components/ui/fields";
 import { EmptyState, SearchInput } from "@/components/ui/ux";
 import { downloadCsv } from "@/lib/csv";
-import { formatINR } from "@/lib/decimal";
+import { todayIsoIst } from "@/lib/date-utils";
+import { addMoney, formatINR } from "@/lib/decimal";
 import { advanceSolarStageAction, createSolarProjectAction } from "../actions";
 
 export type SolarProjectRow = {
@@ -61,8 +62,8 @@ export function SolarWorkspace({
   const [nextCleaningDue, setNextCleaningDue] = useState("");
 
   const totalKw = projects.reduce((sum, p) => sum + Number(p.capacityKw), 0);
-  const totalValue = projects.reduce((sum, p) => sum + Number(p.projectValue), 0);
-  const totalSubsidy = projects.reduce((sum, p) => sum + Number(p.subsidyAmount), 0);
+  const totalValue = projects.reduce((sum, p) => addMoney(sum, p.projectValue), "0.00");
+  const totalSubsidy = projects.reduce((sum, p) => addMoney(sum, p.subsidyAmount), "0.00");
 
   const q = search.trim().toLowerCase();
   const filtered = projects.filter((p) => !q || `${p.projectCode} ${p.ownerName} ${p.city} ${p.discomConsumerNo} ${p.stage}`.toLowerCase().includes(q));
@@ -95,7 +96,7 @@ export function SolarWorkspace({
     startTransition(async () => {
       const due =
         nextStage === "AMC_ACTIVE" && !p.nextCleaningDue
-          ? new Date(Date.now() + amcCleaningCycleDays * 86_400_000).toISOString().slice(0, 10)
+          ? todayIsoIst(new Date(Date.now() + amcCleaningCycleDays * 86_400_000))
           : undefined;
       try {
         await advanceSolarStageAction({ id: p.id, stage: nextStage, nextCleaningDue: due });
@@ -175,7 +176,7 @@ export function SolarWorkspace({
             </div>
             <div className="space-y-1.5">
               <Label htmlFor="sol-kw">Capacity (kW)</Label>
-              <Input id="sol-kw" type="number" step="0.1" min="0.5" required value={capacityKw} onChange={(e) => setCapacityKw(e.target.value)} />
+              <Input id="sol-kw" type="number" step="0.01" min="0.01" required value={capacityKw} onChange={(e) => setCapacityKw(e.target.value)} />
             </div>
             <div className="space-y-1.5">
               <Label htmlFor="sol-discom">DISCOM Consumer No.</Label>

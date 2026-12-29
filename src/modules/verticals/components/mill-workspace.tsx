@@ -63,7 +63,8 @@ export function MillWorkspace({
   }, [inputWeightKg, outputWeightKg, byproductWeightKg]);
 
   const totalInput = runs.reduce((sum, r) => sum + Number(r.inputWeightKg), 0);
-  const avgYield = runs.length ? (runs.reduce((sum, r) => sum + Number(r.yieldPct), 0) / runs.length).toFixed(2) : "0.00";
+  const totalOutput = runs.reduce((sum, r) => sum + Number(r.outputWeightKg), 0);
+  const avgYield = totalInput > 0 ? ((totalOutput / totalInput) * 100).toFixed(2) : "0.00";
   const belowTarget = runs.filter((r) => Number(r.yieldPct) < minTargetYieldPct).length;
 
   const q = search.trim().toLowerCase();

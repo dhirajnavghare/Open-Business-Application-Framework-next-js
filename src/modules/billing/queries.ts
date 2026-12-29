@@ -10,15 +10,16 @@ import {
   modBillingPayments,
   modLogisticsLrs,
   tenantModules,
-  tenantProfiles,
 } from "@/db/schema";
+import { appendAuditLog } from "@/core/audit/chain";
 import { registerHook } from "@/core/hooks/registry";
 import { getNextDocumentNumber } from "@/core/sequences/next-number";
 import { parseLogisticsConfig } from "@/modules/logistics_lr/config";
 
 export function registerBillingHooks() {
-  // When Logistics verifies a POD and Billing is enabled (and policy flag is ON),
-  // auto-draft a freight invoice respecting tenant taxMode and link it back on the LR.
+  // When Logistics verifies a POD for a TBB (To-Be-Billed) LR and Billing is enabled,
+  // auto-draft a freight invoice under a dedicated FREIGHT_INVOICE series (FRT/...).
+  // PAID and TO_PAY shipments are already settled / collected at destination and skipped.
   registerHook("pod.verified", "billing", "billing:draft-freight-invoice-on-pod", async (payload, tx) => {
     const [logMod] = await tx
       .select({ configJson: tenantModules.configJson })
@@ -32,15 +33,16 @@ export function registerBillingHooks() {
       return;
     }
 
-    const [profile] = await tx
-      .select({ taxMode: tenantProfiles.taxMode })
-      .from(tenantProfiles)
-      .where(eq(tenantProfiles.tenantId, payload.tenantId))
+    const [lr] = await tx
+      .select({ paymentType: modLogisticsLrs.paymentType, invoiceId: modLogisticsLrs.invoiceId })
+      .from(modLogisticsLrs)
+      .where(and(eq(modLogisticsLrs.id, payload.lrId), eq(modLogisticsLrs.tenantId, payload.tenantId)))
       .limit(1);
+    if (!lr || lr.paymentType !== "TBB" || lr.invoiceId) {
+      return;
+    }
 
-    const invoiceNumber = await getNextDocumentNumber(payload.tenantId, "INVOICE", tx, {
-      prefix: "FRT",
-    });
+    const invoiceNumber = await getNextDocumentNumber(payload.tenantId, "FREIGHT_INVOICE", tx);
     const invoiceId = nodeCrypto.randomUUID();
     const issueDate = new Date();
     const dueDate = new Date(issueDate.getTime() + 15 * 24 * 60 * 60 * 1000);
@@ -53,13 +55,13 @@ export function registerBillingHooks() {
       partyId: payload.consignorId,
       issueDate,
       dueDate,
-      taxMode: profile?.taxMode ?? "NON_GST",
+      taxMode: "NON_GST",
       subtotal: payload.totalFreight,
       grandTotal: payload.totalFreight,
       status: "DRAFT",
       printTemplate: "a4_gst_invoice",
       customFieldsJson: { lrId: payload.lrId, lrNumber: payload.lrNumber },
-      notes: `Auto-drafted from verified POD for ${payload.lrNumber}`,
+      notes: `Auto-drafted from verified POD for ${payload.lrNumber} (review GST/RCM before finalizing)`,
       createdBy: payload.actorUserId,
     });
 
@@ -79,6 +81,19 @@ export function registerBillingHooks() {
       .update(modLogisticsLrs)
       .set({ invoiceId, updatedAt: new Date() })
       .where(and(eq(modLogisticsLrs.id, payload.lrId), eq(modLogisticsLrs.tenantId, payload.tenantId)));
+
+    await appendAuditLog(
+      {
+        tenantId: payload.tenantId,
+        actorUserId: payload.actorUserId,
+        actorRole: "system",
+        action: "invoice.created",
+        resourceType: "mod_billing_invoice",
+        resourceId: invoiceId,
+        payload: { invoiceNumber, invoiceType: "FREIGHT_INVOICE", lrNumber: payload.lrNumber, grandTotal: payload.totalFreight },
+      },
+      tx,
+    );
   });
 }
 
@@ -123,7 +138,8 @@ export async function getBillingWorkspaceData(tenantId: string, conn: DbOrTx = d
     })
     .from(coreParties)
     .where(and(eq(coreParties.tenantId, tenantId), eq(coreParties.active, true)))
-    .orderBy(asc(coreParties.name));
+    .orderBy(asc(coreParties.name))
+    .limit(250);
 
   const items = await conn
     .select({
@@ -138,7 +154,8 @@ export async function getBillingWorkspaceData(tenantId: string, conn: DbOrTx = d
     })
     .from(coreCatalogItems)
     .where(and(eq(coreCatalogItems.tenantId, tenantId), eq(coreCatalogItems.active, true)))
-    .orderBy(asc(coreCatalogItems.name));
+    .orderBy(asc(coreCatalogItems.name))
+    .limit(250);
 
   const payments = await conn
     .select({

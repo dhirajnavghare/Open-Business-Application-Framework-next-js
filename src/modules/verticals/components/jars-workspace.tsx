@@ -9,7 +9,7 @@ import { Badge, Card, CardContent, CardDescription, CardHeader, CardTitle, Table
 import { Input, Label } from "@/components/ui/fields";
 import { EmptyState, SearchInput } from "@/components/ui/ux";
 import { downloadCsv } from "@/lib/csv";
-import { formatINR } from "@/lib/decimal";
+import { addMoney, formatINR } from "@/lib/decimal";
 import { createJarAccountAction, logJarMovementAction } from "../actions";
 
 export type JarAccountRow = {
@@ -59,8 +59,8 @@ export function JarsWorkspace({
   const [emptiesReturned, setEmptiesReturned] = useState("1");
 
   const totalJarsOut = accounts.reduce((sum, a) => sum + a.jarsBalance, 0);
-  const totalDeposit = accounts.reduce((sum, a) => sum + Number(a.depositHeld), 0);
-  const totalBilled = accounts.reduce((sum, a) => sum + Number(a.totalBilled), 0);
+  const totalDeposit = accounts.reduce((sum, a) => addMoney(sum, a.depositHeld), "0.00");
+  const totalBilled = accounts.reduce((sum, a) => addMoney(sum, a.totalBilled), "0.00");
 
   const q = search.trim().toLowerCase();
   const filtered = accounts.filter((a) => !q || `${a.customerName} ${a.routeName} ${a.phone ?? ""}`.toLowerCase().includes(q));
@@ -153,11 +153,11 @@ export function JarsWorkspace({
             </div>
             <div className="space-y-1.5">
               <Label htmlFor="jar-rate">Rate / Jar (₹)</Label>
-              <Input id="jar-rate" type="number" step="1" min="0" required value={ratePerJar} onChange={(e) => setRatePerJar(e.target.value)} />
+              <Input id="jar-rate" type="number" step="0.01" min="0" required value={ratePerJar} onChange={(e) => setRatePerJar(e.target.value)} />
             </div>
             <div className="space-y-1.5">
               <Label htmlFor="jar-dep">Deposit Held (₹)</Label>
-              <Input id="jar-dep" type="number" step="1" min="0" required value={depositHeld} onChange={(e) => setDepositHeld(e.target.value)} />
+              <Input id="jar-dep" type="number" step="0.01" min="0" required value={depositHeld} onChange={(e) => setDepositHeld(e.target.value)} />
             </div>
             <div className="flex justify-end sm:col-span-2 lg:col-span-5">
               <Button type="submit" disabled={isPending}>{isPending ? "Saving..." : "Add Customer"}</Button>
@@ -219,25 +219,29 @@ export function JarsWorkspace({
                     <TableCell className="text-right font-mono font-semibold">{formatINR(a.totalBilled)}</TableCell>
                     <TableCell className="text-right">
                       {activeAccountId === a.id ? (
-                        <div className="flex flex-wrap items-center justify-end gap-1.5">
-                          <Input
-                            type="number"
-                            min="0"
-                            aria-label="Full jars delivered"
-                            className="h-8 w-16 text-xs"
-                            value={jarsDelivered}
-                            onChange={(e) => setJarsDelivered(e.target.value)}
-                            placeholder="Out"
-                          />
-                          <Input
-                            type="number"
-                            min="0"
-                            aria-label="Empty jars returned"
-                            className="h-8 w-16 text-xs"
-                            value={emptiesReturned}
-                            onChange={(e) => setEmptiesReturned(e.target.value)}
-                            placeholder="In"
-                          />
+                        <div className="flex flex-wrap items-end justify-end gap-1.5">
+                          <div className="space-y-0.5 text-left">
+                            <span className="block text-[10px] font-medium text-slate-600">Out</span>
+                            <Input
+                              type="number"
+                              min="0"
+                              aria-label="Full jars delivered"
+                              className="h-9 w-16 text-xs sm:h-8"
+                              value={jarsDelivered}
+                              onChange={(e) => setJarsDelivered(e.target.value)}
+                            />
+                          </div>
+                          <div className="space-y-0.5 text-left">
+                            <span className="block text-[10px] font-medium text-slate-600">In</span>
+                            <Input
+                              type="number"
+                              min="0"
+                              aria-label="Empty jars returned"
+                              className="h-9 w-16 text-xs sm:h-8"
+                              value={emptiesReturned}
+                              onChange={(e) => setEmptiesReturned(e.target.value)}
+                            />
+                          </div>
                           <Button size="sm" disabled={isPending} onClick={() => submitMovement(a.id, a.customerName)}>Save</Button>
                           <Button size="sm" variant="ghost" onClick={() => setActiveAccountId(null)}>Cancel</Button>
                         </div>

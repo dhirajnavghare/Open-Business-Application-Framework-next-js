@@ -13,7 +13,8 @@ export default async function JarsPage() {
       .select()
       .from(modJarAccounts)
       .where(eq(modJarAccounts.tenantId, ctx.tenantId))
-      .orderBy(asc(modJarAccounts.routeName), asc(modJarAccounts.customerName)),
+      .orderBy(asc(modJarAccounts.routeName), asc(modJarAccounts.customerName))
+      .limit(100),
     db
       .select()
       .from(modJarTxns)

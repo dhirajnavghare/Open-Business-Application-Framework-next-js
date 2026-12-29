@@ -1,4 +1,5 @@
 import nodeCrypto from "node:crypto";
+import { and, eq, sql } from "drizzle-orm";
 import { NextResponse, type NextRequest } from "next/server";
 import { z } from "zod";
 import { db } from "@/db";
@@ -47,7 +48,7 @@ export async function POST(request: NextRequest) {
   const referralAmount = percentOfMoney(billStr, input.referralPct);
   const id = nodeCrypto.randomUUID();
 
-  await db.transaction(async (tx) => {
+  const finalStatus = await db.transaction(async (tx) => {
     await tx
       .insert(modLabReferrals)
       .values({
@@ -67,8 +68,19 @@ export async function POST(request: NextRequest) {
         createdBy: "lab-watcher",
       })
       .onDuplicateKeyUpdate({
-        set: { reportFileName: safeFile, reportIngestSource: "WATCHER", status: "REPORT_READY" },
+        set: {
+          reportFileName: safeFile,
+          reportIngestSource: "WATCHER",
+          // Never regress a report that has already been SHARED with the patient back to REPORT_READY
+          status: sql`CASE WHEN ${modLabReferrals.status} = 'SHARED' THEN 'SHARED' ELSE 'REPORT_READY' END`,
+        },
       });
+
+    const [persisted] = await tx
+      .select({ status: modLabReferrals.status })
+      .from(modLabReferrals)
+      .where(and(eq(modLabReferrals.tenantId, auth.tenantId), eq(modLabReferrals.sampleCode, sampleCode)))
+      .limit(1);
 
     await appendAuditLog(
       {
@@ -78,11 +90,13 @@ export async function POST(request: NextRequest) {
         action: "lab.watcher_ingested",
         resourceType: "mod_lab_referral",
         resourceId: sampleCode,
-        payload: { sampleCode, reportFileName: safeFile },
+        payload: { sampleCode, reportFileName: safeFile, status: persisted?.status ?? "REPORT_READY" },
       },
       tx,
     );
+
+    return persisted?.status ?? "REPORT_READY";
   });
 
-  return NextResponse.json({ ok: true, sampleCode, status: "REPORT_READY" }, { status: 201 });
+  return NextResponse.json({ ok: true, sampleCode, status: finalStatus }, { status: 201 });
 }

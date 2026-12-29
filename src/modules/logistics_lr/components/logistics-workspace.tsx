@@ -4,8 +4,9 @@ import React, { useEffect, useMemo, useState, useSyncExternalStore } from "react
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { toast } from "sonner";
-import { CheckCircle2, FileText, Fuel, Printer, RefreshCw, ShieldCheck, Truck, Wifi, WifiOff } from "lucide-react";
+import { CheckCircle2, FileText, Fuel, Printer, RefreshCw, ShieldCheck, Trash2, Truck, Wifi, WifiOff, XCircle } from "lucide-react";
 import {
+  cancelLrAction,
   createLrAction,
   createManifestAction,
   createVehicleAction,
@@ -23,10 +24,11 @@ import { Button } from "@/components/ui/button";
 import { Badge, Card, CardContent, CardDescription, CardHeader, CardTitle, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/card";
 import { Input, Label, Select } from "@/components/ui/fields";
 import { ConfirmDialog, EmptyState, InlineHint, SearchInput, TabBar } from "@/components/ui/ux";
-import { formatINR } from "@/lib/decimal";
+import { addMoney, formatINR } from "@/lib/decimal";
 import { formatDateShort } from "@/lib/utils";
 
 type LogisticsProps = {
+  initialTab?: "lrs" | "new" | "manifests" | "vehicles" | "expenses";
   lrs: Array<{
     id: string;
     lrNumber: string;
@@ -69,6 +71,13 @@ type LogisticsProps = {
     notes: string | null;
     expenseDate: Date | string;
   }>;
+  canCancel?: boolean;
+  logisticsConfig?: {
+    enablePtlManifests: boolean;
+    enableToPayReconciliation: boolean;
+    defaultDocketCharge: number;
+    requirePodSignature: boolean;
+  };
 };
 
 function subscribeOnlineStatus(callback: () => void) {
@@ -84,13 +93,29 @@ function getOnlineSnapshot() {
   return navigator.onLine;
 }
 
-export function LogisticsWorkspace({ lrs, parties, vehicles, manifests, expenses }: LogisticsProps) {
+export function LogisticsWorkspace({
+  initialTab = "lrs",
+  lrs,
+  parties,
+  vehicles,
+  manifests,
+  expenses,
+  canCancel = false,
+  logisticsConfig = {
+    enablePtlManifests: true,
+    enableToPayReconciliation: true,
+    defaultDocketCharge: 50,
+    requirePodSignature: false,
+  },
+}: LogisticsProps) {
   const router = useRouter();
-  const [tab, setTab] = useState<"lrs" | "new" | "manifests" | "vehicles" | "expenses">("lrs");
+  const [tab, setTab] = useState<"lrs" | "new" | "manifests" | "vehicles" | "expenses">(initialTab);
   const [busy, setBusy] = useState(false);
   const isOnline = useSyncExternalStore(subscribeOnlineStatus, getOnlineSnapshot, () => true);
   const [offlineQueue, setOfflineQueue] = useState<OfflineExpenseRecord[]>([]);
   const [reconcileTarget, setReconcileTarget] = useState<{ id: string; num: string; amount: string } | null>(null);
+  const [cancelTarget, setCancelTarget] = useState<{ id: string; lrNumber: string } | null>(null);
+  const [cancelReason, setCancelReason] = useState("");
 
   // Filters
   const [lrSearch, setLrSearch] = useState("");
@@ -106,6 +131,8 @@ export function LogisticsWorkspace({ lrs, parties, vehicles, manifests, expenses
   const [pkgs, setPkgs] = useState("10");
   const [wt, setWt] = useState("250");
   const [freight, setFreight] = useState("2400");
+  const [hamaliAmt, setHamaliAmt] = useState("100");
+  const [docketAmt, setDocketAmt] = useState(String(logisticsConfig.defaultDocketCharge));
 
   // Expense state
   const [expType, setExpType] = useState<"DIESEL" | "TOLL" | "DRIVER_BHATTA" | "REPAIR" | "LOADING" | "MISC">("DIESEL");
@@ -113,9 +140,11 @@ export function LogisticsWorkspace({ lrs, parties, vehicles, manifests, expenses
   const [expLoc, setExpLoc] = useState("Wardha Highway");
   const [expNotes, setExpNotes] = useState("");
 
-  // Manifest hubs
+  // Manifest hubs / vehicle / selected LRs
   const [originHub, setOriginHub] = useState("Nagpur Hub");
   const [destHub, setDestHub] = useState("Pune Hub");
+  const [manifestVehicleId, setManifestVehicleId] = useState("");
+  const [selectedManifestLrIds, setSelectedManifestLrIds] = useState<string[] | null>(null);
 
   // Vehicle state
   const [vehReg, setVehReg] = useState("");
@@ -127,6 +156,9 @@ export function LogisticsWorkspace({ lrs, parties, vehicles, manifests, expenses
   // POD
   const [podLrId, setPodLrId] = useState<string | null>(null);
   const [podName, setPodName] = useState("");
+  const [podPhone, setPodPhone] = useState("");
+  const [podRemarks, setPodRemarks] = useState("Verified in good condition");
+  const [podSigDataUrl, setPodSigDataUrl] = useState("");
 
   const refreshQueue = async () => {
     try {
@@ -163,7 +195,22 @@ export function LogisticsWorkspace({ lrs, parties, vehicles, manifests, expenses
     });
   }, [lrs, lrSearch, lrStatus]);
 
-  const estLrTotal = (Number(freight) || 0) + 100 + 50;
+  const bookedLrs = useMemo(() => lrs.filter((l) => l.status === "BOOKED"), [lrs]);
+  const effectiveManifestLrIds = useMemo(
+    () =>
+      selectedManifestLrIds
+        ? selectedManifestLrIds.filter((id) => bookedLrs.some((l) => l.id === id))
+        : bookedLrs.map((l) => l.id),
+    [bookedLrs, selectedManifestLrIds],
+  );
+
+  const estLrTotal = useMemo(() => {
+    try {
+      return addMoney(addMoney(freight || "0", hamaliAmt || "0"), docketAmt || "0");
+    } catch {
+      return "0.00";
+    }
+  }, [freight, hamaliAmt, docketAmt]);
 
   const handleCreateLr = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -180,8 +227,8 @@ export function LogisticsWorkspace({ lrs, parties, vehicles, manifests, expenses
         actualWeightKg: Number(wt),
         chargedWeightKg: Number(wt),
         freightAmount: Number(freight),
-        hamaliAmount: 100,
-        docketCharge: 50,
+        hamaliAmount: Math.max(0, Number(hamaliAmt) || 0),
+        docketCharge: Math.max(0, Number(docketAmt) || 0),
       });
       toast.success(`LR ${res.lrNumber} booked and ready to print.`);
       setTab("lrs");
@@ -193,10 +240,28 @@ export function LogisticsWorkspace({ lrs, parties, vehicles, manifests, expenses
     }
   };
 
+  const handleConfirmCancelLr = async () => {
+    if (!cancelTarget) return;
+    setBusy(true);
+    try {
+      await cancelLrAction({
+        lrId: cancelTarget.id,
+        reason: cancelReason.trim() || "Cancelled from logistics workspace",
+      });
+      toast.success(`Cancelled LR ${cancelTarget.lrNumber}.`);
+      setCancelTarget(null);
+      setCancelReason("");
+      router.refresh();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not cancel this LR.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleManifestBooked = async () => {
-    const bookedIds = lrs.filter((l) => l.status === "BOOKED").map((l) => l.id);
-    if (bookedIds.length === 0) {
-      toast.info("There are no newly booked LRs ready to load yet.");
+    if (effectiveManifestLrIds.length === 0) {
+      toast.info("Select at least one booked LR to dispatch.");
       return;
     }
     setBusy(true);
@@ -204,9 +269,11 @@ export function LogisticsWorkspace({ lrs, parties, vehicles, manifests, expenses
       const res = await createManifestAction({
         originHub: originHub.trim(),
         destinationHub: destHub.trim(),
-        lrIds: bookedIds,
+        vehicleId: manifestVehicleId || null,
+        lrIds: effectiveManifestLrIds,
       });
       toast.success(`Manifest ${res.manifestNumber} dispatched (${formatINR(res.totalToPayExpected)} To-Pay expected).`);
+      setSelectedManifestLrIds(null);
       router.refresh();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Could not create manifest.");
@@ -242,7 +309,16 @@ export function LogisticsWorkspace({ lrs, parties, vehicles, manifests, expenses
       toast.success("Trip expense saved.");
       setExpNotes("");
       router.refresh();
-    } catch {
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "";
+      const isNetworkError =
+        !navigator.onLine ||
+        /failed to fetch|networkerror|load failed|fetch/i.test(msg) ||
+        err instanceof TypeError;
+      if (!isNetworkError) {
+        toast.error(msg || "Could not save trip expense. Check your inputs.");
+        return;
+      }
       try {
         await enqueueOfflineExpense(payload);
         await refreshQueue();
@@ -252,6 +328,16 @@ export function LogisticsWorkspace({ lrs, parties, vehicles, manifests, expenses
       }
     } finally {
       setBusy(false);
+    }
+  };
+
+  const discardOfflineItem = async (idempotencyKey: string) => {
+    try {
+      await removeOfflineExpense(idempotencyKey);
+      await refreshQueue();
+      toast.info("Removed queued offline expense.");
+    } catch {
+      toast.error("Could not remove queued item.");
     }
   };
 
@@ -285,18 +371,49 @@ export function LogisticsWorkspace({ lrs, parties, vehicles, manifests, expenses
       toast.error("Please enter the name of the person who received the goods.");
       return;
     }
+    if (logisticsConfig.requirePodSignature && !podSigDataUrl) {
+      toast.error("Please attach a recipient signature image before confirming delivery.");
+      return;
+    }
     setBusy(true);
     try {
-      await verifyPodAction({ lrId, receivedByName: podName.trim(), remarks: "Verified in good condition" });
+      await verifyPodAction({
+        lrId,
+        receivedByName: podName.trim(),
+        receivedByPhone: podPhone.trim(),
+        remarks: podRemarks.trim() || "Verified in good condition",
+        ...(podSigDataUrl ? { signatureDataUrl: podSigDataUrl } : {}),
+      });
       toast.success("Delivery confirmed! Freight invoice draft updated if Billing is enabled.");
       setPodLrId(null);
       setPodName("");
+      setPodPhone("");
+      setPodRemarks("Verified in good condition");
+      setPodSigDataUrl("");
       router.refresh();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Could not confirm delivery.");
     } finally {
       setBusy(false);
     }
+  };
+
+  const handlePodSignatureFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) {
+      setPodSigDataUrl("");
+      return;
+    }
+    if (!file.type.startsWith("image/") || file.size > 120_000) {
+      toast.error("Upload a PNG or JPEG signature image under 120 KB.");
+      e.target.value = "";
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === "string") setPodSigDataUrl(reader.result);
+    };
+    reader.readAsDataURL(file);
   };
 
   const handleConfirmReconcile = async () => {
@@ -359,7 +476,7 @@ export function LogisticsWorkspace({ lrs, parties, vehicles, manifests, expenses
           tabs={[
             { key: "lrs", label: "LRs / Bilty", badge: lrs.length },
             { key: "new", label: "New LR", icon: Truck },
-            { key: "manifests", label: "Manifests", badge: manifests.length },
+            ...(logisticsConfig.enablePtlManifests ? [{ key: "manifests" as const, label: "Manifests", badge: manifests.length }] : []),
             { key: "vehicles", label: "Fleet", badge: vehicles.length },
             { key: "expenses", label: "Trip Expenses", icon: Fuel, badge: offlineQueue.length },
           ]}
@@ -380,6 +497,8 @@ export function LogisticsWorkspace({ lrs, parties, vehicles, manifests, expenses
               <option value="BOOKED">Booked</option>
               <option value="IN_TRANSIT">In Transit</option>
               <option value="POD_VERIFIED">Delivered</option>
+              <option value="BILLED">Billed</option>
+              <option value="CANCELLED">Cancelled</option>
             </Select>
           </div>
           <CardContent className="p-0">
@@ -410,13 +529,45 @@ export function LogisticsWorkspace({ lrs, parties, vehicles, manifests, expenses
                       <TableCell className="text-xs text-slate-700">{lr.consignorName} → {lr.consigneeName}</TableCell>
                       <TableCell><Badge variant="secondary">{lr.paymentType === "TO_PAY" ? "To Pay" : lr.paymentType}</Badge></TableCell>
                       <TableCell className="font-semibold">{formatINR(lr.totalFreight)}</TableCell>
-                      <TableCell><Badge variant={lr.status === "POD_VERIFIED" ? "success" : "info"}>{lr.status === "POD_VERIFIED" ? "Delivered" : lr.status}</Badge></TableCell>
+                      <TableCell>
+                        <Badge
+                          variant={
+                            lr.status === "POD_VERIFIED" || lr.status === "BILLED"
+                              ? "success"
+                              : lr.status === "CANCELLED"
+                                ? "secondary"
+                                : "info"
+                          }
+                        >
+                          {lr.status === "POD_VERIFIED"
+                            ? "Delivered"
+                            : lr.status === "CANCELLED"
+                              ? "Cancelled"
+                              : lr.status === "BILLED"
+                                ? "Billed"
+                                : lr.status === "IN_TRANSIT"
+                                  ? "In Transit"
+                                  : "Booked"}
+                        </Badge>
+                      </TableCell>
                       <TableCell className="text-right">
                         <div className="inline-flex items-center gap-1.5">
-                          {lr.status !== "POD_VERIFIED" && (
+                          {(lr.status === "BOOKED" || lr.status === "IN_TRANSIT") && (
                             <Button size="sm" variant="secondary" onClick={() => setPodLrId(lr.id)}>Confirm Delivery</Button>
                           )}
-                          {lr.docSignatureId && (
+                          {canCancel && lr.status === "BOOKED" && (
+                            <button
+                              type="button"
+                              onClick={() => setCancelTarget({ id: lr.id, lrNumber: lr.lrNumber })}
+                              disabled={busy}
+                              aria-label={`Cancel ${lr.lrNumber}`}
+                              title="Cancel booked LR"
+                              className="inline-flex min-h-9 min-w-9 sm:min-h-8 sm:min-w-8 items-center justify-center rounded-md border border-red-200 bg-white p-1 text-red-700 hover:bg-red-50 disabled:opacity-50"
+                            >
+                              <XCircle className="h-4 w-4" aria-hidden="true" />
+                            </button>
+                          )}
+                          {lr.docSignatureId && lr.status !== "CANCELLED" && (
                             <Link href={`/verify/${lr.docSignatureId}`} className="inline-flex min-h-9 min-w-9 sm:min-h-8 sm:min-w-8 items-center justify-center rounded-md border border-slate-200 p-1 text-teal-700 hover:bg-teal-50" aria-label={`Verify ${lr.lrNumber}`} title="Verify QR">
                               <ShieldCheck className="h-4 w-4" aria-hidden="true" />
                             </Link>
@@ -435,16 +586,31 @@ export function LogisticsWorkspace({ lrs, parties, vehicles, manifests, expenses
               </Table>
             )}
             {podLrId && (
-              <div className="flex flex-col gap-3 border-t border-slate-200 bg-teal-50/80 p-4 sm:flex-row sm:flex-wrap sm:items-center">
-                <label htmlFor="pod-receiver" className="text-sm font-semibold text-teal-950">
-                  Confirm delivery — who received the goods?
-                </label>
-                <Input id="pod-receiver" placeholder="Receiver full name" className="sm:w-56" value={podName} onChange={(e) => setPodName(e.target.value)} />
-                <div className="flex gap-2">
+              <div className="grid gap-3 border-t border-slate-200 bg-teal-50/80 p-4 sm:grid-cols-2 lg:grid-cols-4">
+                <div className="space-y-1">
+                  <Label htmlFor="pod-receiver">Received By <span className="text-red-600">*</span></Label>
+                  <Input id="pod-receiver" placeholder="Receiver full name" value={podName} onChange={(e) => setPodName(e.target.value)} />
+                </div>
+                <div className="space-y-1">
+                  <Label htmlFor="pod-phone">Receiver Phone (optional)</Label>
+                  <Input id="pod-phone" type="tel" inputMode="tel" placeholder="+919822000000" value={podPhone} onChange={(e) => setPodPhone(e.target.value)} />
+                </div>
+                <div className="space-y-1">
+                  <Label htmlFor="pod-remarks">Delivery Remarks</Label>
+                  <Input id="pod-remarks" value={podRemarks} onChange={(e) => setPodRemarks(e.target.value)} />
+                </div>
+                <div className="space-y-1">
+                  <Label htmlFor="pod-sig">
+                    Signature Image {logisticsConfig.requirePodSignature ? <span className="text-red-600">*</span> : "(optional)"}
+                  </Label>
+                  <Input id="pod-sig" type="file" accept="image/png,image/jpeg,image/webp" onChange={handlePodSignatureFile} />
+                  {podSigDataUrl && <span className="text-[11px] font-medium text-emerald-700">Signature attached</span>}
+                </div>
+                <div className="flex flex-wrap gap-2 sm:col-span-2 lg:col-span-4">
                   <Button size="sm" onClick={() => handleVerifyPod(podLrId)} disabled={busy}>
                     <CheckCircle2 className="h-4 w-4" aria-hidden="true" /> Save Confirmation
                   </Button>
-                  <Button size="sm" variant="ghost" onClick={() => setPodLrId(null)}>Cancel</Button>
+                  <Button size="sm" variant="ghost" onClick={() => { setPodLrId(null); setPodSigDataUrl(""); }}>Cancel</Button>
                 </div>
               </div>
             )}
@@ -456,7 +622,7 @@ export function LogisticsWorkspace({ lrs, parties, vehicles, manifests, expenses
         <Card>
           <CardHeader>
             <CardTitle>Book Consignment Note (LR / Bilty)</CardTitle>
-            <CardDescription>Includes ₹100 hamali + ₹50 docket fee automatically.</CardDescription>
+            <CardDescription>Customize freight, hamali, and docket charges before issuing the 3-copy LR.</CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
             {parties.length === 0 && (
@@ -472,8 +638,10 @@ export function LogisticsWorkspace({ lrs, parties, vehicles, manifests, expenses
               <div className="space-y-1.5"><Label htmlFor="lr-pkgs">Number of Boxes / Bags</Label><Input id="lr-pkgs" type="number" min="1" value={pkgs} onChange={(e) => setPkgs(e.target.value)} /></div>
               <div className="space-y-1.5"><Label htmlFor="lr-wt">Weight (kg)</Label><Input id="lr-wt" type="number" step="0.01" min="0.01" value={wt} onChange={(e) => setWt(e.target.value)} /></div>
               <div className="space-y-1.5"><Label htmlFor="lr-freight">Freight Charge (₹)</Label><Input id="lr-freight" type="number" step="0.01" min="0" value={freight} onChange={(e) => setFreight(e.target.value)} /></div>
+              <div className="space-y-1.5"><Label htmlFor="lr-hamali">Hamali Charge (₹)</Label><Input id="lr-hamali" type="number" step="0.01" min="0" value={hamaliAmt} onChange={(e) => setHamaliAmt(e.target.value)} /></div>
+              <div className="space-y-1.5"><Label htmlFor="lr-docket">Docket Charge (₹)</Label><Input id="lr-docket" type="number" step="0.01" min="0" value={docketAmt} onChange={(e) => setDocketAmt(e.target.value)} /></div>
               <div className="rounded-xl border border-teal-200 bg-teal-50/70 p-4 sm:col-span-2 lg:col-span-3 flex items-center justify-between">
-                <span className="text-sm text-teal-900">Estimated Total (Freight + ₹100 Hamali + ₹50 Docket)</span>
+                <span className="text-sm text-teal-900">Estimated Total (Freight + Hamali + Docket)</span>
                 <span className="text-2xl font-bold text-teal-950">{formatINR(estLrTotal)}</span>
               </div>
               <div className="sm:col-span-2 lg:col-span-3"><Button type="submit" size="lg" disabled={busy || !consignorId || !consigneeId}>{busy ? "Booking..." : "Book LR & Create QR"}</Button></div>
@@ -484,16 +652,48 @@ export function LogisticsWorkspace({ lrs, parties, vehicles, manifests, expenses
 
       {tab === "manifests" && (
         <Card>
-          <CardHeader className="flex flex-col justify-between gap-3 lg:flex-row lg:items-center">
+          <CardHeader className="space-y-3">
             <div>
               <CardTitle>Loading Manifests</CardTitle>
-              <CardDescription>Load all booked LRs onto one dispatch trip and track cash collected.</CardDescription>
+              <CardDescription>Choose a truck and which booked LRs to load onto this dispatch trip.</CardDescription>
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <Input aria-label="Origin Hub" className="w-36" value={originHub} onChange={(e) => setOriginHub(e.target.value)} placeholder="Origin Hub" />
               <Input aria-label="Destination Hub" className="w-36" value={destHub} onChange={(e) => setDestHub(e.target.value)} placeholder="Dest Hub" />
-              <Button size="sm" onClick={handleManifestBooked} disabled={busy}>Dispatch Booked LRs</Button>
+              <Select aria-label="Assign vehicle" className="w-44" value={manifestVehicleId} onChange={(e) => setManifestVehicleId(e.target.value)}>
+                <option value="">No vehicle assigned</option>
+                {vehicles.filter((v) => v.active).map((v) => (
+                  <option key={v.id} value={v.id}>{v.regNumber}</option>
+                ))}
+              </Select>
+              <Button size="sm" onClick={handleManifestBooked} disabled={busy || effectiveManifestLrIds.length === 0}>
+                Dispatch ({effectiveManifestLrIds.length}) LR{effectiveManifestLrIds.length === 1 ? "" : "s"}
+              </Button>
             </div>
+            {bookedLrs.length > 0 && (
+              <div className="flex flex-wrap gap-2 rounded-lg border border-slate-200 bg-slate-50 p-2.5 text-xs">
+                {bookedLrs.map((l) => {
+                  const checked = effectiveManifestLrIds.includes(l.id);
+                  return (
+                    <label key={l.id} className="inline-flex cursor-pointer items-center gap-1.5 rounded border border-slate-200 bg-white px-2.5 py-1">
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={(e) => {
+                          const base = effectiveManifestLrIds;
+                          setSelectedManifestLrIds(
+                            e.target.checked ? [...base, l.id] : base.filter((id) => id !== l.id),
+                          );
+                        }}
+                        className="accent-teal-700"
+                      />
+                      <span className="font-mono font-semibold">{l.lrNumber}</span>
+                      <span className="text-slate-500">{l.destinationCity}</span>
+                    </label>
+                  );
+                })}
+              </div>
+            )}
           </CardHeader>
           <CardContent className="p-0">
             {manifests.length === 0 ? (
@@ -511,7 +711,7 @@ export function LogisticsWorkspace({ lrs, parties, vehicles, manifests, expenses
                       <TableCell className="text-emerald-700">{formatINR(m.totalToPayCollected)}</TableCell>
                       <TableCell><Badge variant={m.status === "RECONCILED" ? "success" : "warning"}>{m.status === "RECONCILED" ? "Settled" : m.status}</Badge></TableCell>
                       <TableCell className="text-right">
-                        {m.status !== "RECONCILED" && (
+                        {logisticsConfig.enableToPayReconciliation && m.status !== "RECONCILED" && (
                           <Button size="sm" variant="outline" disabled={busy} onClick={() => setReconcileTarget({ id: m.id, num: m.manifestNumber, amount: m.totalToPayExpected })}>
                             Confirm Cash Received
                           </Button>
@@ -615,10 +815,25 @@ export function LogisticsWorkspace({ lrs, parties, vehicles, manifests, expenses
                 <Button type="submit" size="lg" className="w-full" disabled={busy}>Save Expense</Button>
               </form>
               {offlineQueue.length > 0 && (
-                <div className="mt-4 rounded-xl border border-amber-300 bg-amber-50 p-3.5 text-sm">
+                <div className="mt-4 space-y-2 rounded-xl border border-amber-300 bg-amber-50 p-3.5 text-sm">
                   <div className="font-semibold text-amber-950">{offlineQueue.length} saved on this device</div>
-                  <p className="mt-0.5 text-xs text-amber-900">Tap below when internet returns to upload safely without duplicates.</p>
-                  <Button size="sm" variant="accent" className="mt-2.5 w-full" onClick={syncOfflineQueue} disabled={busy}>
+                  <p className="text-xs text-amber-900">Tap below when internet returns to upload safely without duplicates, or discard an invalid entry.</p>
+                  <ul className="space-y-1 text-xs">
+                    {offlineQueue.map((item) => (
+                      <li key={item.idempotencyKey} className="flex items-center justify-between gap-2 rounded bg-white/80 px-2 py-1">
+                        <span>{item.expenseType.replace("_", " ")} • {formatINR(item.amount)}</span>
+                        <button
+                          type="button"
+                          onClick={() => void discardOfflineItem(item.idempotencyKey)}
+                          aria-label={`Discard queued ${item.expenseType} expense`}
+                          className="inline-flex h-7 w-7 items-center justify-center rounded text-red-700 hover:bg-red-50"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                  <Button size="sm" variant="accent" className="w-full" onClick={syncOfflineQueue} disabled={busy}>
                     <RefreshCw className="h-4 w-4" aria-hidden="true" /> Upload Saved Expenses
                   </Button>
                 </div>
@@ -652,12 +867,50 @@ export function LogisticsWorkspace({ lrs, parties, vehicles, manifests, expenses
       <ConfirmDialog
         open={Boolean(reconcileTarget)}
         title={`Confirm To-Pay cash received for ${reconcileTarget?.num ?? ""}?`}
-        description={`This marks ${formatINR(reconcileTarget?.amount ?? "0.00")} as collected and closes this manifest.`}
+        description="Confirm the actual To-Pay cash amount received for this manifest before closing it."
         confirmLabel="Yes, Mark Settled"
         busy={busy}
         onCancel={() => setReconcileTarget(null)}
         onConfirm={handleConfirmReconcile}
-      />
+      >
+        <div className="space-y-1.5">
+          <Label htmlFor="reconcile-amount">Cash Amount Collected (₹)</Label>
+          <Input
+            id="reconcile-amount"
+            type="number"
+            step="0.01"
+            min="0"
+            value={reconcileTarget?.amount ?? ""}
+            onChange={(e) =>
+              setReconcileTarget((prev) => (prev ? { ...prev, amount: e.target.value } : null))
+            }
+          />
+        </div>
+      </ConfirmDialog>
+      <ConfirmDialog
+        open={Boolean(cancelTarget)}
+        title={`Cancel LR ${cancelTarget?.lrNumber ?? ""}?`}
+        description="This voids the booked LR and revokes its QR authenticity seal. This cannot be undone."
+        confirmLabel="Cancel LR"
+        destructive
+        busy={busy}
+        onCancel={() => {
+          setCancelTarget(null);
+          setCancelReason("");
+        }}
+        onConfirm={handleConfirmCancelLr}
+      >
+        <div className="space-y-1.5">
+          <Label htmlFor="cancel-lr-reason">Cancellation Reason (optional)</Label>
+          <Input
+            id="cancel-lr-reason"
+            maxLength={200}
+            placeholder="e.g., Sender cancelled pickup"
+            value={cancelReason}
+            onChange={(e) => setCancelReason(e.target.value)}
+          />
+        </div>
+      </ConfirmDialog>
     </div>
   );
 }

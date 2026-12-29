@@ -20,6 +20,29 @@ type PortalProps = {
   lrs: Array<{ id: string; lrNumber: string; originCity: string; destinationCity: string; status: string; totalFreight: string; docSignatureId: string | null }>;
 };
 
+const PORTAL_INVOICE_STATUS: Record<string, { label: string; variant: "success" | "info" | "secondary" }> = {
+  PAID: { label: "Paid", variant: "success" },
+  PARTIAL: { label: "Part Paid", variant: "info" },
+  FINALIZED: { label: "Unpaid", variant: "info" },
+  CANCELLED: { label: "Cancelled", variant: "secondary" },
+};
+
+const PORTAL_UNIT_STATUS: Record<string, { label: string; variant: "success" | "warning" | "info" | "secondary" }> = {
+  AVAILABLE: { label: "Open", variant: "success" },
+  HELD: { label: "On Hold", variant: "warning" },
+  OCCUPIED: { label: "Booked", variant: "info" },
+  SOLD: { label: "Sold", variant: "secondary" },
+  MAINTENANCE: { label: "Maintenance", variant: "secondary" },
+};
+
+const PORTAL_LR_STATUS: Record<string, { label: string; variant: "success" | "info" | "secondary" }> = {
+  BOOKED: { label: "Booked", variant: "info" },
+  IN_TRANSIT: { label: "In Transit", variant: "info" },
+  POD_VERIFIED: { label: "Delivered", variant: "success" },
+  BILLED: { label: "Billed", variant: "success" },
+  CANCELLED: { label: "Cancelled", variant: "secondary" },
+};
+
 export function PortalWorkspace({
   tenantName,
   hasBilling,
@@ -98,18 +121,20 @@ export function PortalWorkspace({
               <Table>
                 <TableHeader><TableRow><TableHead>Bill No.</TableHead><TableHead>Date</TableHead><TableHead>Total</TableHead><TableHead>Status</TableHead><TableHead className="text-right">Download / Verify</TableHead></TableRow></TableHeader>
                 <TableBody>
-                  {filteredInvoices.map((i) => (
+                  {filteredInvoices.map((i) => {
+                    const sm = PORTAL_INVOICE_STATUS[i.status] ?? { label: i.status, variant: "secondary" as const };
+                    return (
                     <TableRow key={i.id}>
                       <TableCell className="font-mono text-xs font-semibold">{i.invoiceNumber}</TableCell>
                       <TableCell>{formatDateShort(i.issueDate)}</TableCell>
                       <TableCell className="font-semibold">{formatINR(i.grandTotal)}</TableCell>
-                      <TableCell><Badge variant={i.status === "PAID" ? "success" : "info"}>{i.status === "PAID" ? "Paid" : i.status === "PARTIAL" ? "Part Paid" : i.status}</Badge></TableCell>
+                      <TableCell><Badge variant={sm.variant}>{sm.label}</Badge></TableCell>
                       <TableCell className="text-right">
                         <div className="inline-flex gap-1.5">
                           <a href={`/api/pdf/invoice/${i.id}`} target="_blank" rel="noreferrer" className="inline-flex min-h-9 sm:min-h-8 items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium hover:bg-slate-50">
                             <FileText className="h-3.5 w-3.5 text-teal-700" aria-hidden="true" /> PDF
                           </a>
-                          {i.docSignatureId && (
+                          {i.docSignatureId && i.status !== "CANCELLED" && (
                             <Link href={`/verify/${i.docSignatureId}`} className="inline-flex min-h-9 sm:min-h-8 items-center gap-1 rounded-md border border-teal-200 bg-teal-50 px-2.5 py-1 text-xs font-medium text-teal-900 hover:bg-teal-100">
                               <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" /> Verify
                             </Link>
@@ -117,7 +142,8 @@ export function PortalWorkspace({
                         </div>
                       </TableCell>
                     </TableRow>
-                  ))}
+                    );
+                  })}
                 </TableBody>
               </Table>
             )}
@@ -160,15 +186,25 @@ export function PortalWorkspace({
             <EmptyState icon={LayoutGrid} title="No units or plots yet" description="Assigned or available seats, rooms, or plots will appear here." />
           </Card>
         ) : (
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-6">
-            {units.map((u) => (
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 lg:grid-cols-4">
+            {units.map((u) => {
+              const um = PORTAL_UNIT_STATUS[u.status] ?? { label: u.status, variant: "secondary" as const };
+              return (
               <Card key={u.id} className="p-4 text-center">
                 <div className="font-mono text-base font-bold text-slate-900">{u.code}</div>
-                <Badge variant={u.status === "AVAILABLE" ? "success" : "warning"} className="mt-2">
-                  {u.status === "AVAILABLE" ? "Open" : u.status === "HELD" ? "On Hold" : u.status}
+                <div className="mt-1 text-xs text-slate-600">{u.unitType.replace(/_/g, " ")}</div>
+                {Number(u.areaSqft) > 0 && (
+                  <div className="text-xs text-slate-500">{Number(u.areaSqft).toFixed(0)} sq ft</div>
+                )}
+                {Number(u.basePrice) > 0 && (
+                  <div className="mt-1 text-xs font-semibold text-slate-800">{formatINR(u.basePrice)}</div>
+                )}
+                <Badge variant={um.variant} className="mt-2">
+                  {um.label}
                 </Badge>
               </Card>
-            ))}
+              );
+            })}
           </div>
         )
       )}
@@ -185,25 +221,33 @@ export function PortalWorkspace({
               <Table>
                 <TableHeader><TableRow><TableHead>LR No.</TableHead><TableHead>Route</TableHead><TableHead>Freight</TableHead><TableHead>Status</TableHead><TableHead className="text-right">Proof</TableHead></TableRow></TableHeader>
                 <TableBody>
-                  {filteredLrs.map((l) => (
+                  {filteredLrs.map((l) => {
+                    const lm = PORTAL_LR_STATUS[l.status] ?? { label: l.status, variant: "secondary" as const };
+                    const isCancelled = l.status === "CANCELLED";
+                    return (
                     <TableRow key={l.id}>
                       <TableCell className="font-mono text-xs font-semibold">{l.lrNumber}</TableCell>
                       <TableCell>{l.originCity} → {l.destinationCity}</TableCell>
                       <TableCell>{formatINR(l.totalFreight)}</TableCell>
-                      <TableCell><Badge variant={l.status === "POD_VERIFIED" ? "success" : "info"}>{l.status === "POD_VERIFIED" ? "Delivered" : l.status}</Badge></TableCell>
+                      <TableCell><Badge variant={lm.variant}>{lm.label}</Badge></TableCell>
                       <TableCell className="text-right">
-                        <div className="inline-flex flex-wrap justify-end gap-2">
-                          <a href={`/api/pdf/lr/${l.id}`} className="text-xs font-medium text-slate-700 hover:underline">PDF</a>
-                          <Link href={`/print/lr/${l.id}`} className="text-xs font-medium text-slate-700 hover:underline">Print</Link>
-                          {l.docSignatureId && (
-                            <Link href={`/verify/${l.docSignatureId}`} className="inline-flex items-center gap-1 text-xs font-medium text-teal-700 hover:underline">
-                              <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" /> Verify
-                            </Link>
-                          )}
-                        </div>
+                        {isCancelled ? (
+                          <span className="text-xs text-slate-500">Cancelled</span>
+                        ) : (
+                          <div className="inline-flex flex-wrap justify-end gap-1.5">
+                            <a href={`/api/pdf/lr/${l.id}`} className="inline-flex min-h-9 sm:min-h-8 items-center rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-800 hover:bg-slate-50">PDF</a>
+                            <Link href={`/print/lr/${l.id}`} className="inline-flex min-h-9 sm:min-h-8 items-center rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-800 hover:bg-slate-50">Print</Link>
+                            {l.docSignatureId && (
+                              <Link href={`/verify/${l.docSignatureId}`} className="inline-flex min-h-9 sm:min-h-8 items-center gap-1 rounded-md border border-teal-200 bg-teal-50 px-2.5 py-1 text-xs font-medium text-teal-900 hover:bg-teal-100">
+                                <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" /> Verify
+                              </Link>
+                            )}
+                          </div>
+                        )}
                       </TableCell>
                     </TableRow>
-                  ))}
+                    );
+                  })}
                 </TableBody>
               </Table>
             )}

@@ -52,6 +52,7 @@ export const session = mysqlTable(
   (t) => [
     uniqueIndex("uq_ba_session_token").on(t.token),
     index("idx_ba_session_user").on(t.userId),
+    index("idx_ba_session_expires").on(t.expiresAt),
   ],
 );
 
@@ -87,7 +88,10 @@ export const verification = mysqlTable(
     createdAt: createdAtCol("createdAt"),
     updatedAt: updatedAtCol("updatedAt"),
   },
-  (t) => [index("idx_ba_verification_identifier").on(t.identifier)],
+  (t) => [
+    index("idx_ba_verification_identifier").on(t.identifier),
+    index("idx_ba_verification_expires").on(t.expiresAt),
+  ],
 );
 
 export const organization = mysqlTable(

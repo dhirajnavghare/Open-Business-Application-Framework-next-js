@@ -185,7 +185,7 @@ export function RmcWorkspace({
             </div>
             <div className="space-y-1.5">
               <Label htmlFor="rmc-qty">Quantity (m³)</Label>
-              <Input id="rmc-qty" type="number" step="0.01" min="0.1" required value={qtyCum} onChange={(e) => setQtyCum(e.target.value)} />
+              <Input id="rmc-qty" type="number" step="0.01" min="0.01" required value={qtyCum} onChange={(e) => setQtyCum(e.target.value)} />
             </div>
             <div className="space-y-1.5">
               <Label htmlFor="rmc-rate">Rate per m³ (₹)</Label>
@@ -266,7 +266,7 @@ export function RmcWorkspace({
                               onChange={(e) => setReceiverName(e.target.value)}
                               placeholder="Site engineer"
                               aria-label="Received by name"
-                              className="h-8 w-32 text-xs"
+                              className="h-9 w-32 text-xs sm:h-8"
                             />
                             <Button size="sm" disabled={isPending} onClick={() => confirmDelivery(c.id, c.chalanNumber)}>Save</Button>
                             <Button size="sm" variant="ghost" onClick={() => setReceivingId(null)}>Cancel</Button>

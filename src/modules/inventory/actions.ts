@@ -13,13 +13,15 @@ import {
   modInventoryHamaliLogs,
   modInventoryMovements,
   tenantModules,
+  tenants,
 } from "@/db/schema";
 import { requireActionContext } from "@/core/security/guard";
 import { getNextDocumentNumber } from "@/core/sequences/next-number";
 import { appendAuditLog } from "@/core/audit/chain";
 import { addQty, compareQty, mulQtyByRate, subQty, toMoneyString, toQtyString } from "@/lib/decimal";
+import { isDuplicateKeyError } from "@/lib/db-errors";
 import { parseCsvObjects } from "@/lib/csv";
-import { isValidIsoDate } from "@/lib/date-utils";
+import { isValidIsoDate, todayIsoIst } from "@/lib/date-utils";
 import { parseInventoryConfig } from "./config";
 
 const createGodownSchema = z
@@ -40,32 +42,39 @@ export async function createGodownAction(raw: unknown) {
   });
   const input = createGodownSchema.parse(raw);
   const id = nodeCrypto.randomUUID();
-  await db.transaction(async (tx) => {
-    await tx.insert(modInventoryGodowns).values({
-      id,
-      tenantId: ctx.tenantId,
-      code: input.code.toUpperCase(),
-      name: input.name,
-      city: input.city || null,
-      address: input.address || null,
-      capacityPallets: input.capacityPallets,
-      active: true,
-    });
-    await appendAuditLog(
-      {
+  try {
+    await db.transaction(async (tx) => {
+      await tx.insert(modInventoryGodowns).values({
+        id,
         tenantId: ctx.tenantId,
-        actorUserId: ctx.userId,
-        actorRole: ctx.tenantRole,
-        action: "inventory.godown_created",
-        resourceType: "mod_inventory_godown",
-        resourceId: id,
-        ipAddress: ctx.ipAddress,
-        userAgent: ctx.userAgent,
-        payload: { code: input.code.toUpperCase(), name: input.name },
-      },
-      tx,
-    );
-  });
+        code: input.code.toUpperCase(),
+        name: input.name,
+        city: input.city || null,
+        address: input.address || null,
+        capacityPallets: input.capacityPallets,
+        active: true,
+      });
+      await appendAuditLog(
+        {
+          tenantId: ctx.tenantId,
+          actorUserId: ctx.userId,
+          actorRole: ctx.tenantRole,
+          action: "inventory.godown_created",
+          resourceType: "mod_inventory_godown",
+          resourceId: id,
+          ipAddress: ctx.ipAddress,
+          userAgent: ctx.userAgent,
+          payload: { code: input.code.toUpperCase(), name: input.name },
+        },
+        tx,
+      );
+    });
+  } catch (err) {
+    if (isDuplicateKeyError(err)) {
+      throw new Error(`A godown with code "${input.code.toUpperCase()}" already exists.`);
+    }
+    throw err;
+  }
   revalidatePath("/inventory");
   return { ok: true, id };
 }
@@ -232,6 +241,8 @@ export async function recordOutwardDispatchAction(raw: unknown) {
   const input = dispatchSchema.parse(raw);
 
   const result = await db.transaction(async (tx) => {
+    // Canonical lock order: tenants row first before locking modInventoryBatches (avoids AB-BA deadlocks)
+    await tx.select({ id: tenants.id }).from(tenants).where(eq(tenants.id, ctx.tenantId)).limit(1).for("update");
     const [batch] = await tx
       .select()
       .from(modInventoryBatches)
@@ -247,10 +258,9 @@ export async function recordOutwardDispatchAction(raw: unknown) {
       .limit(1);
     const invCfg = parseInventoryConfig(modRow?.configJson);
     if (invCfg.enforceBatchExpiry && batch.expiryDate) {
-      const expEnd = new Date(batch.expiryDate);
-      expEnd.setUTCHours(23, 59, 59, 999);
-      if (expEnd.getTime() < Date.now()) {
-        throw new Error(`Batch ${batch.batchNumber} has expired and cannot be dispatched.`);
+      const expIso = new Date(batch.expiryDate).toISOString().slice(0, 10);
+      if (expIso < todayIsoIst()) {
+        throw new Error(`Batch ${batch.batchNumber} has expired (${expIso}) and cannot be dispatched.`);
       }
     }
 

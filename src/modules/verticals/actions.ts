@@ -22,8 +22,10 @@ import {
   modRmcChalans,
   modSolarProjects,
   tenantModules,
+  tenants,
 } from "@/db/schema";
 import { requireActionContext } from "@/core/security/guard";
+import { isDuplicateKeyError } from "@/lib/db-errors";
 import { generateScopedIntegrationToken } from "@/core/security/integration-auth";
 import { tenantConfigTag } from "@/core/config/tenant-blueprint";
 import { getNextDocumentNumber } from "@/core/sequences/next-number";
@@ -417,18 +419,26 @@ export async function createLabReferralAction(raw: unknown) {
   const id = nodeCrypto.randomUUID();
   const billStr = toMoneyString(input.billAmount);
   const referralAmount = percentOfMoney(billStr, input.referralPct);
-  await db.transaction(async (tx) => {
-    const [dup] = await tx.select({ id: modLabReferrals.id }).from(modLabReferrals).where(and(eq(modLabReferrals.tenantId, ctx.tenantId), eq(modLabReferrals.sampleCode, sampleCode))).limit(1);
-    if (dup) throw new Error(`Sample code "${sampleCode}" already exists.`);
-    await tx.insert(modLabReferrals).values({
-      id, tenantId: ctx.tenantId, sampleCode,
-      patientName: input.patientName, patientPhone: input.patientPhone || null,
-      testPanel: input.testPanel, referringDoctor: input.referringDoctor,
-      billAmount: billStr, referralPct: toMoneyString(input.referralPct),
-      referralAmount, reportIngestSource: "MANUAL", status: "PENDING", createdBy: ctx.userId,
+  try {
+    await db.transaction(async (tx) => {
+      await tx.select({ id: tenants.id }).from(tenants).where(eq(tenants.id, ctx.tenantId)).limit(1).for("update");
+      const [dup] = await tx.select({ id: modLabReferrals.id }).from(modLabReferrals).where(and(eq(modLabReferrals.tenantId, ctx.tenantId), eq(modLabReferrals.sampleCode, sampleCode))).limit(1);
+      if (dup) throw new Error(`Sample code "${sampleCode}" already exists.`);
+      await tx.insert(modLabReferrals).values({
+        id, tenantId: ctx.tenantId, sampleCode,
+        patientName: input.patientName, patientPhone: input.patientPhone || null,
+        testPanel: input.testPanel, referringDoctor: input.referringDoctor,
+        billAmount: billStr, referralPct: toMoneyString(input.referralPct),
+        referralAmount, reportIngestSource: "MANUAL", status: "PENDING", createdBy: ctx.userId,
+      });
+      await appendAuditLog({ tenantId: ctx.tenantId, actorUserId: ctx.userId, actorRole: ctx.tenantRole, action: "lab.referral_created", resourceType: "mod_lab_referral", resourceId: id, ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, payload: { sampleCode, referralAmount } }, tx);
     });
-    await appendAuditLog({ tenantId: ctx.tenantId, actorUserId: ctx.userId, actorRole: ctx.tenantRole, action: "lab.referral_created", resourceType: "mod_lab_referral", resourceId: id, ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, payload: { sampleCode, referralAmount } }, tx);
-  });
+  } catch (err) {
+    if (isDuplicateKeyError(err)) {
+      throw new Error(`Sample code "${sampleCode}" already exists.`);
+    }
+    throw err;
+  }
   revalidatePath("/ipd");
   return { ok: true, id, referralAmount };
 }
@@ -533,7 +543,13 @@ export async function recordEventReturnAction(raw: unknown) {
       ),
       "Total damage charge",
     );
-    await tx.update(modEventBookings).set({ damageCharge: totalDamage, status: "RETURNED" }).where(and(eq(modEventBookings.id, item.bookingId), eq(modEventBookings.tenantId, ctx.tenantId)));
+    const allReturned = allItems.every(
+      (row) => row.qtyReturned + row.qtyDamaged >= row.qtyIssued,
+    );
+    await tx
+      .update(modEventBookings)
+      .set({ damageCharge: totalDamage, status: allReturned ? "RETURNED" : "BOOKED" })
+      .where(and(eq(modEventBookings.id, item.bookingId), eq(modEventBookings.tenantId, ctx.tenantId)));
     await appendAuditLog({ tenantId: ctx.tenantId, actorUserId: ctx.userId, actorRole: ctx.tenantRole, action: "events.returned", resourceType: "mod_event_booking", resourceId: item.bookingId, ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, payload: { damageCharge: totalDamage } }, tx);
     return { ok: true, damageCharge: totalDamage };
   });
@@ -591,6 +607,9 @@ export async function logJarMovementAction(raw: unknown) {
   }).strict().parse(raw);
 
   const res = await db.transaction(async (tx) => {
+    if (input.jarsDelivered === 0 && input.emptiesReturned === 0) {
+      throw new Error("Enter at least 1 delivered jar or 1 returned empty jar.");
+    }
     const [acc] = await tx.select().from(modJarAccounts).where(and(eq(modJarAccounts.id, input.accountId), eq(modJarAccounts.tenantId, ctx.tenantId))).limit(1).for("update");
     if (!acc) throw new Error("Customer route account not found.");
     const maxReturnable = acc.jarsBalance + input.jarsDelivered;
@@ -718,14 +737,15 @@ export async function recordKarigarTxnAction(raw: unknown) {
     notes: z.string().max(240).optional().default(""),
   }).strict().parse(raw);
 
-  const fineWeightG = computeFineWeightG(input.grossWeightG, input.purityPct);
+  const storedPurityPct = Number(input.purityPct.toFixed(3));
+  const fineWeightG = computeFineWeightG(input.grossWeightG, storedPurityPct);
   const id = nodeCrypto.randomUUID();
   await db.transaction(async (tx) => {
     await tx.insert(modJewelKarigarTxns).values({
       id, tenantId: ctx.tenantId,
       karigarName: input.karigarName.trim(), metal: input.metal, txnType: input.txnType,
       grossWeightG: toQtyString(input.grossWeightG),
-      purityPct: input.purityPct.toFixed(3),
+      purityPct: storedPurityPct.toFixed(3),
       fineWeightG,
       makingCharge: toMoneyString(input.makingCharge),
       notes: input.notes || null, createdBy: ctx.userId,

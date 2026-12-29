@@ -108,6 +108,7 @@ export const modLogisticsManifestItems = mysqlTable(
   },
   (t) => [
     uniqueIndex("uq_mod_log_manifest_lr").on(t.tenantId, t.manifestId, t.lrId),
+    index("idx_manifest_items_tenant_lr").on(t.tenantId, t.lrId),
     foreignKey({
       name: "fk_manifest_item_mnf",
       columns: [t.manifestId],

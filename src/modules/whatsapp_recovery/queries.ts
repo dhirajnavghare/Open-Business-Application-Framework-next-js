@@ -8,7 +8,16 @@ import {
   tenantModules,
 } from "@/db/schema";
 import { subMoney } from "@/lib/decimal";
+import { todayIsoIst } from "@/lib/date-utils";
 import { classifyAgingBucket } from "./config";
+
+function diffIstDays(fromIsoDate: Date | string, todayIst: string): number {
+  const targetIst = todayIsoIst(new Date(fromIsoDate));
+  return Math.round(
+    (new Date(`${todayIst}T00:00:00Z`).getTime() - new Date(`${targetIst}T00:00:00Z`).getTime()) /
+      86_400_000,
+  );
+}
 
 export async function getRecoveryWorkspaceData(tenantId: string, conn: DbOrTx = db) {
   const [billingMod] = await conn
@@ -53,14 +62,15 @@ export async function getRecoveryWorkspaceData(tenantId: string, conn: DbOrTx = 
           ne(modBillingInvoices.status, "CANCELLED"),
           ne(modBillingInvoices.status, "DRAFT"),
         ),
-      );
+      )
+      .limit(250);
 
-    const now = Date.now();
+    const todayIst = todayIsoIst();
     for (const inv of openInvoices) {
       const due = subMoney(inv.grandTotal, inv.paidAmount);
       if (Number(due) <= 0) continue;
       const baseDate = inv.dueDate ?? inv.issueDate;
-      const daysOverdue = Math.floor((now - new Date(baseDate).getTime()) / 86_400_000);
+      const daysOverdue = diffIstDays(baseDate, todayIst);
       overdue.push({
         invoiceId: inv.id,
         invoiceNumber: inv.invoiceNumber,

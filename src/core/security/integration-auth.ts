@@ -41,7 +41,7 @@ export async function authorizeIntegrationRequest(
   const ip = getTrustedClientIp(req.headers) ?? "untrusted-local";
   const rl = await checkRateLimit({
     bucketKey: `integration:${moduleKey}:${ip}`,
-    limit: 60,
+    limit: ip === "untrusted-local" ? 240 : 60,
     windowMs: 60_000,
   });
   if (!rl.allowed) {
@@ -58,6 +58,16 @@ export async function authorizeIntegrationRequest(
     return { ok: false, status: 401, message: "Invalid device integration key." };
   }
   const tenantId = match[1]!;
+
+  // Per-tenant cap isolates abuse even when proxy headers are disabled
+  const tenantRl = await checkRateLimit({
+    bucketKey: `integration:${moduleKey}:tenant:${tenantId}`,
+    limit: 60,
+    windowMs: 60_000,
+  });
+  if (!tenantRl.allowed) {
+    return { ok: false, status: 429, message: "Rate limit exceeded." };
+  }
 
   const [row] = await db
     .select({

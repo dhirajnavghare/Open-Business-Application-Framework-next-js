@@ -9,7 +9,7 @@ import { Badge, Card, CardContent, CardDescription, CardHeader, CardTitle, Table
 import { Input, Label, Select } from "@/components/ui/fields";
 import { EmptyState, SearchInput, TabBar } from "@/components/ui/ux";
 import { downloadCsv } from "@/lib/csv";
-import { formatINR } from "@/lib/decimal";
+import { addMoney, formatINR } from "@/lib/decimal";
 import { createGoldSchemeAction, payGoldSchemeInstallmentAction, recordKarigarTxnAction } from "../actions";
 import { computeFineWeightG } from "../math";
 
@@ -90,7 +90,7 @@ export function JewelleryWorkspace({
       .sort((a, b) => Math.abs(b[1]) - Math.abs(a[1]));
   }, [txns]);
 
-  const totalSchemeCollected = schemes.reduce((sum, s) => sum + Number(s.totalCollected), 0);
+  const totalSchemeCollected = schemes.reduce((sum, s) => addMoney(sum, s.totalCollected), "0.00");
   const q = search.trim().toLowerCase();
   const filteredTxns = txns.filter((t) => !q || `${t.karigarName} ${t.metal} ${t.txnType} ${t.notes ?? ""}`.toLowerCase().includes(q));
   const filteredSchemes = schemes.filter((s) => !q || `${s.passbookNo} ${s.customerName} ${s.customerPhone ?? ""}`.toLowerCase().includes(q));
@@ -269,15 +269,15 @@ export function JewelleryWorkspace({
                 </div>
                 <div className="space-y-1.5">
                   <Label htmlFor="jwl-gross">Gross Weight (g)</Label>
-                  <Input id="jwl-gross" type="number" step="0.001" min="0.01" required value={grossWeightG} onChange={(e) => setGrossWeightG(e.target.value)} />
+                  <Input id="jwl-gross" type="number" step="0.001" min="0.001" required value={grossWeightG} onChange={(e) => setGrossWeightG(e.target.value)} />
                 </div>
                 <div className="space-y-1.5">
                   <Label htmlFor="jwl-purity">Purity (%)</Label>
-                  <Input id="jwl-purity" type="number" step="0.1" min="1" max="100" required value={purityPct} onChange={(e) => setPurityPct(e.target.value)} />
+                  <Input id="jwl-purity" type="number" step="0.001" min="1" max="100" required value={purityPct} onChange={(e) => setPurityPct(e.target.value)} />
                 </div>
                 <div className="space-y-1.5">
                   <Label htmlFor="jwl-making">Making Charge (₹)</Label>
-                  <Input id="jwl-making" type="number" step="1" min="0" value={makingCharge} onChange={(e) => setMakingCharge(e.target.value)} />
+                  <Input id="jwl-making" type="number" step="0.01" min="0" value={makingCharge} onChange={(e) => setMakingCharge(e.target.value)} />
                 </div>
                 <div className="space-y-1.5 sm:col-span-2">
                   <Label htmlFor="jwl-notes">Job / Ornament Note</Label>
@@ -356,7 +356,7 @@ export function JewelleryWorkspace({
                 </div>
                 <div className="space-y-1.5">
                   <Label htmlFor="sch-amt">Monthly Amount (₹)</Label>
-                  <Input id="sch-amt" type="number" step="100" min="100" required value={monthlyAmount} onChange={(e) => setMonthlyAmount(e.target.value)} />
+                  <Input id="sch-amt" type="number" step="0.01" min="100" required value={monthlyAmount} onChange={(e) => setMonthlyAmount(e.target.value)} />
                 </div>
                 <div className="space-y-1.5">
                   <Label htmlFor="sch-ten">Tenure (Months)</Label>

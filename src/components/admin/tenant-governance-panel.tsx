@@ -11,6 +11,7 @@ import {
   ListPlus,
   Send,
   Trash2,
+  UserPlus,
   Webhook,
 } from "lucide-react";
 import {
@@ -26,6 +27,11 @@ import {
   updateTenantQuotasAction,
   verifyTenantDomainAction,
 } from "@/core/admin/governance-actions";
+import {
+  createPortalAccessAction,
+  revokePortalAccessAction,
+  togglePortalAccessAction,
+} from "@/core/admin/portal-access-actions";
 import { Button } from "@/components/ui/button";
 import { Badge, Card, CardContent, CardDescription, CardHeader, CardTitle, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/card";
 import { Input, Label, Select } from "@/components/ui/fields";
@@ -62,6 +68,18 @@ type Props = {
   }>;
   domains: Array<{ id: string; domain: string; isPrimary: boolean; verifiedAt: Date | string | null }>;
   quotas: { maxUsers: number; maxBranches: number; maxMonthlyInvoices: number; maxStorageMb: number };
+  parties?: Array<{ id: string; name: string }>;
+  portalLinks?: Array<{
+    id: string;
+    displayName: string;
+    email: string;
+    partyName: string;
+    canViewBilling: boolean;
+    canViewInventory: boolean;
+    canViewUnits: boolean;
+    canViewLogistics: boolean;
+    active: boolean;
+  }>;
 };
 
 const WEBHOOK_EVENTS = [
@@ -79,14 +97,26 @@ export function TenantGovernancePanel({
   deliveries,
   domains,
   quotas,
+  parties = [],
+  portalLinks = [],
 }: Props) {
   const router = useRouter();
   const [busy, setBusy] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<{
-    kind: "field" | "webhook" | "domain";
+    kind: "field" | "webhook" | "domain" | "portal";
     id: string;
     label: string;
   } | null>(null);
+
+  // Portal onboarding form
+  const [plPartyId, setPlPartyId] = useState(parties[0]?.id ?? "");
+  const [plName, setPlName] = useState("");
+  const [plEmail, setPlEmail] = useState("");
+  const [plPassword, setPlPassword] = useState("");
+  const [plBilling, setPlBilling] = useState(true);
+  const [plInventory, setPlInventory] = useState(true);
+  const [plUnits, setPlUnits] = useState(false);
+  const [plLogistics, setPlLogistics] = useState(true);
 
   // Custom field form
   const [cfEntity, setCfEntity] = useState<"party" | "catalog_item" | "invoice" | "lr" | "unit">("party");
@@ -123,7 +153,7 @@ export function TenantGovernancePanel({
       a.href = url;
       a.download = res.filename;
       a.click();
-      URL.revokeObjectURL(url);
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
       toast.success(`Downloaded signed blueprint (${res.filename}).`);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Export failed.");
@@ -241,6 +271,8 @@ export function TenantGovernancePanel({
         await deleteCustomFieldAction({ tenantId, id: confirmDelete.id });
       } else if (confirmDelete.kind === "webhook") {
         await deleteTenantWebhookAction({ tenantId, id: confirmDelete.id });
+      } else if (confirmDelete.kind === "portal") {
+        await revokePortalAccessAction({ tenantId, id: confirmDelete.id });
       } else {
         await deleteTenantDomainAction({ tenantId, id: confirmDelete.id });
       }
@@ -249,6 +281,37 @@ export function TenantGovernancePanel({
       router.refresh();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Delete failed.");
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleCreatePortalLink = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!plPartyId) {
+      toast.error("Select a party to scope this portal login.");
+      return;
+    }
+    setBusy("portal");
+    try {
+      const res = await createPortalAccessAction({
+        tenantId,
+        partyId: plPartyId,
+        displayName: plName.trim(),
+        email: plEmail.trim(),
+        password: plPassword,
+        canViewBilling: plBilling,
+        canViewInventory: plInventory,
+        canViewUnits: plUnits,
+        canViewLogistics: plLogistics,
+      });
+      toast.success(`Portal account created for ${res.email}.`);
+      setPlName("");
+      setPlEmail("");
+      setPlPassword("");
+      router.refresh();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not create portal login.");
     } finally {
       setBusy(null);
     }
@@ -283,19 +346,19 @@ export function TenantGovernancePanel({
             <form onSubmit={handleSaveQuotas} className="grid grid-cols-2 gap-3">
               <div className="space-y-1.5">
                 <Label htmlFor="q-users">Max Users</Label>
-                <Input id="q-users" type="number" min="1" value={maxUsers} onChange={(e) => setMaxUsers(e.target.value)} />
+                <Input id="q-users" type="number" min="1" max="10000" required value={maxUsers} onChange={(e) => setMaxUsers(e.target.value)} />
               </div>
               <div className="space-y-1.5">
                 <Label htmlFor="q-branches">Max Branches</Label>
-                <Input id="q-branches" type="number" min="1" value={maxBranches} onChange={(e) => setMaxBranches(e.target.value)} />
+                <Input id="q-branches" type="number" min="1" max="1000" required value={maxBranches} onChange={(e) => setMaxBranches(e.target.value)} />
               </div>
               <div className="space-y-1.5">
                 <Label htmlFor="q-invoices">Bills / Month</Label>
-                <Input id="q-invoices" type="number" min="10" value={maxMonthlyInvoices} onChange={(e) => setMaxMonthlyInvoices(e.target.value)} />
+                <Input id="q-invoices" type="number" min="10" max="10000000" required value={maxMonthlyInvoices} onChange={(e) => setMaxMonthlyInvoices(e.target.value)} />
               </div>
               <div className="space-y-1.5">
                 <Label htmlFor="q-storage">File Storage (MB)</Label>
-                <Input id="q-storage" type="number" min="10" value={maxStorageMb} onChange={(e) => setMaxStorageMb(e.target.value)} />
+                <Input id="q-storage" type="number" min="10" max="1000000" required value={maxStorageMb} onChange={(e) => setMaxStorageMb(e.target.value)} />
               </div>
               <div className="col-span-2">
                 <Button type="submit" disabled={busy === "quotas"}>Save Limits</Button>
@@ -390,7 +453,7 @@ export function TenantGovernancePanel({
             </div>
             <div className="space-y-1">
               <Label htmlFor="cf-key">Field Key</Label>
-              <Input id="cf-key" required placeholder="broker_code" value={cfKey} onChange={(e) => setCfKey(e.target.value)} />
+              <Input id="cf-key" required pattern="[a-z][a-z0-9_]{1,47}" title="Lowercase letters, digits, and underscores (2-48 chars)" placeholder="broker_code" value={cfKey} onChange={(e) => setCfKey(e.target.value)} />
             </div>
             <div className="space-y-1">
               <Label htmlFor="cf-label">Display Label</Label>
@@ -467,7 +530,7 @@ export function TenantGovernancePanel({
           <form onSubmit={handleAddWebhook} className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
             <div className="space-y-1">
               <Label htmlFor="wh-name">Name</Label>
-              <Input id="wh-name" required placeholder="ERP Sync" value={whName} onChange={(e) => setWhName(e.target.value)} />
+              <Input id="wh-name" required minLength={2} maxLength={120} placeholder="ERP Sync" value={whName} onChange={(e) => setWhName(e.target.value)} />
             </div>
             <div className="space-y-1">
               <Label htmlFor="wh-url">HTTPS Endpoint URL</Label>
@@ -562,6 +625,105 @@ export function TenantGovernancePanel({
                 </TableBody>
               </Table>
             </div>
+          )}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2">
+            <UserPlus className="h-5 w-5 text-teal-700" aria-hidden="true" /> Client Portal Access
+          </CardTitle>
+          <CardDescription>
+            Create party-scoped logins (<code className="font-mono">portal_client</code>) so buyers or Brand Principals see only their own bills, stock, bookings, or shipments.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <form onSubmit={handleCreatePortalLink} className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <div className="space-y-1">
+              <Label htmlFor="pl-party">Linked Party</Label>
+              <Select id="pl-party" required value={plPartyId} onChange={(e) => setPlPartyId(e.target.value)}>
+                <option value="">Select party</option>
+                {parties.map((p) => (
+                  <option key={p.id} value={p.id}>{p.name}</option>
+                ))}
+              </Select>
+            </div>
+            <div className="space-y-1">
+              <Label htmlFor="pl-name">Contact Name</Label>
+              <Input id="pl-name" required minLength={2} maxLength={140} placeholder="Buyer contact" value={plName} onChange={(e) => setPlName(e.target.value)} />
+            </div>
+            <div className="space-y-1">
+              <Label htmlFor="pl-email">Login Email</Label>
+              <Input id="pl-email" type="email" required maxLength={190} placeholder="buyer@partner.com" value={plEmail} onChange={(e) => setPlEmail(e.target.value)} />
+            </div>
+            <div className="space-y-1">
+              <Label htmlFor="pl-pass">Temp Password (min 12 chars)</Label>
+              <Input id="pl-pass" type="password" required minLength={12} maxLength={128} placeholder="At least 12 characters" value={plPassword} onChange={(e) => setPlPassword(e.target.value)} />
+            </div>
+            <div className="flex flex-wrap items-center gap-4 sm:col-span-2 lg:col-span-4 text-xs text-slate-700">
+              <label className="flex items-center gap-1.5 cursor-pointer"><input type="checkbox" checked={plBilling} onChange={(e) => setPlBilling(e.target.checked)} className="h-4 w-4 accent-teal-700" /> Bills &amp; PDFs</label>
+              <label className="flex items-center gap-1.5 cursor-pointer"><input type="checkbox" checked={plInventory} onChange={(e) => setPlInventory(e.target.checked)} className="h-4 w-4 accent-teal-700" /> Brand Stock</label>
+              <label className="flex items-center gap-1.5 cursor-pointer"><input type="checkbox" checked={plUnits} onChange={(e) => setPlUnits(e.target.checked)} className="h-4 w-4 accent-teal-700" /> Units / Plots</label>
+              <label className="flex items-center gap-1.5 cursor-pointer"><input type="checkbox" checked={plLogistics} onChange={(e) => setPlLogistics(e.target.checked)} className="h-4 w-4 accent-teal-700" /> Shipments / LR</label>
+              <Button type="submit" size="sm" disabled={busy === "portal" || parties.length === 0} className="ml-auto">
+                {busy === "portal" ? "Creating..." : "Create Portal Login"}
+              </Button>
+            </div>
+          </form>
+
+          {portalLinks.length === 0 ? (
+            <EmptyState icon={UserPlus} title="No portal logins yet" description="Add a party-scoped portal account above (requires at least one customer/party in this workspace)." className="py-6" />
+          ) : (
+            <Table>
+              <TableHeader><TableRow><TableHead>Contact</TableHead><TableHead>Email</TableHead><TableHead>Party Scope</TableHead><TableHead>Permissions</TableHead><TableHead>Status</TableHead><TableHead className="text-right">Actions</TableHead></TableRow></TableHeader>
+              <TableBody>
+                {portalLinks.map((pl) => (
+                  <TableRow key={pl.id}>
+                    <TableCell className="font-medium">{pl.displayName}</TableCell>
+                    <TableCell className="font-mono text-xs">{pl.email}</TableCell>
+                    <TableCell className="text-xs">{pl.partyName}</TableCell>
+                    <TableCell className="text-xs text-slate-600">
+                      {[
+                        pl.canViewBilling && "Bills",
+                        pl.canViewInventory && "Stock",
+                        pl.canViewUnits && "Units",
+                        pl.canViewLogistics && "LRs",
+                      ]
+                        .filter(Boolean)
+                        .join(", ") || "None"}
+                    </TableCell>
+                    <TableCell><Badge variant={pl.active ? "success" : "secondary"}>{pl.active ? "Active" : "Paused"}</Badge></TableCell>
+                    <TableCell className="text-right">
+                      <div className="inline-flex gap-1.5">
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={busy === `pl-${pl.id}`}
+                          onClick={async () => {
+                            setBusy(`pl-${pl.id}`);
+                            try {
+                              await togglePortalAccessAction({ tenantId, id: pl.id, active: !pl.active });
+                              toast.success(pl.active ? `Paused ${pl.displayName}.` : `Resumed ${pl.displayName}.`);
+                              router.refresh();
+                            } catch (err) {
+                              toast.error(err instanceof Error ? err.message : "Could not update portal login.");
+                            } finally {
+                              setBusy(null);
+                            }
+                          }}
+                        >
+                          {pl.active ? "Pause" : "Resume"}
+                        </Button>
+                        <Button size="icon" variant="ghost" aria-label={`Revoke portal access for ${pl.displayName}`} onClick={() => setConfirmDelete({ kind: "portal", id: pl.id, label: pl.displayName })}>
+                          <Trash2 className="h-4 w-4 text-red-600" />
+                        </Button>
+                      </div>
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
           )}
         </CardContent>
       </Card>

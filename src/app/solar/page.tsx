@@ -11,7 +11,8 @@ export default async function SolarPage() {
     .select()
     .from(modSolarProjects)
     .where(eq(modSolarProjects.tenantId, ctx.tenantId))
-    .orderBy(desc(modSolarProjects.createdAt));
+    .orderBy(desc(modSolarProjects.createdAt))
+    .limit(100);
 
   return (
     <SolarWorkspace

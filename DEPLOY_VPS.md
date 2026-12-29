@@ -18,7 +18,9 @@ Fill in strong values in `.env`:
 - `OBAF_DOMAIN=app.yourdomain.com`, `OBAF_ACME_EMAIL=<ops-email>`
 - `APP_URL=https://app.yourdomain.com`, `BETTER_AUTH_URL=https://app.yourdomain.com`
 - `AUTO_MIGRATE=true`, `AUTO_BOOTSTRAP=true`
-- `SEED_ADMIN_EMAIL=<admin-email>`, `SEED_ADMIN_PASSWORD=<strong-min-8-char-password>` (remove password from `.env` after initial login)
+- `SEED_ADMIN_EMAIL=<admin-email>`, `SEED_ADMIN_PASSWORD=<strong-min-12-char-password>` (remove password from `.env` after initial login)
+- `TRUST_PROXY_HEADERS=true`, `TRUSTED_PROXY_COUNT=1` (behind Caddy/Nginx reverse proxy)
+- `DB_SSL=true`, `DB_SSL_REJECT_UNAUTHORIZED=true` (when using TLS-enabled MySQL)
 - `DB_POOL_MAX=15` (raise to `25` on larger nodes)
 - `CRYPTO_REQUIRE_NATIVE=true` (recommended on hardened VPS with Node 24.7+ / OpenSSL 3.5.6+ to fail closed)
 

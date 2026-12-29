@@ -2,7 +2,7 @@
 
 import nodeCrypto from "node:crypto";
 import { revalidatePath } from "next/cache";
-import { and, count, desc, eq, gte } from "drizzle-orm";
+import { and, count, desc, eq, gte, inArray } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "@/db";
 import {
@@ -16,6 +16,8 @@ import {
   modBillingPayments,
   modInventoryBatches,
   modInventoryGodowns,
+  modInventoryMovements,
+  modLogisticsLrs,
   tenantModules,
   tenantProfiles,
   tenantQuotas,
@@ -36,6 +38,7 @@ import {
 import { appendAuditLog, GENESIS_HASH } from "@/core/audit/chain";
 import {
   addMoney,
+  addQty,
   compareMoney,
   compareQty,
   mulQtyByRate,
@@ -47,7 +50,9 @@ import {
   toMoneyString,
   toQtyString,
 } from "@/lib/decimal";
+import { isDuplicateKeyError } from "@/lib/db-errors";
 import { maskSensitive } from "@/lib/utils";
+import { todayIsoIst } from "@/lib/date-utils";
 import { canonicalJson } from "@/lib/canonical-json";
 import { parseBillingConfig } from "./config";
 
@@ -164,41 +169,48 @@ export async function createCatalogItemAction(raw: unknown) {
   });
   const input = createCatalogItemSchema.parse(raw);
   const id = nodeCrypto.randomUUID();
-  await db.transaction(async (tx) => {
-    const customDefs = await getActiveCustomFields(ctx.tenantId, "catalog_item", tx);
-    const customFieldsJson = validateCustomFields(customDefs, input.customFields);
+  try {
+    await db.transaction(async (tx) => {
+      const customDefs = await getActiveCustomFields(ctx.tenantId, "catalog_item", tx);
+      const customFieldsJson = validateCustomFields(customDefs, input.customFields);
 
-    await tx.insert(coreCatalogItems).values({
-      id,
-      tenantId: ctx.tenantId,
-      sku: input.sku.toUpperCase(),
-      name: input.name,
-      category: input.category || null,
-      unit: input.unit.toUpperCase(),
-      hsnSac: input.hsnSac || null,
-      taxRate: toMoneyString(input.taxRate),
-      salePrice: toMoneyString(input.salePrice),
-      purchasePrice: toMoneyString(input.purchasePrice),
-      mrp: toMoneyString(input.mrp),
-      trackBatches: input.trackBatches,
-      customFieldsJson,
-      active: true,
-    });
-    await appendAuditLog(
-      {
+      await tx.insert(coreCatalogItems).values({
+        id,
         tenantId: ctx.tenantId,
-        actorUserId: ctx.userId,
-        actorRole: ctx.tenantRole,
-        action: "catalog.item_created",
-        resourceType: "core_catalog_item",
-        resourceId: id,
-        ipAddress: ctx.ipAddress,
-        userAgent: ctx.userAgent,
-        payload: { sku: input.sku.toUpperCase(), name: input.name },
-      },
-      tx,
-    );
-  });
+        sku: input.sku.toUpperCase(),
+        name: input.name,
+        category: input.category || null,
+        unit: input.unit.toUpperCase(),
+        hsnSac: input.hsnSac || null,
+        taxRate: toMoneyString(input.taxRate),
+        salePrice: toMoneyString(input.salePrice),
+        purchasePrice: toMoneyString(input.purchasePrice),
+        mrp: toMoneyString(input.mrp),
+        trackBatches: input.trackBatches,
+        customFieldsJson,
+        active: true,
+      });
+      await appendAuditLog(
+        {
+          tenantId: ctx.tenantId,
+          actorUserId: ctx.userId,
+          actorRole: ctx.tenantRole,
+          action: "catalog.item_created",
+          resourceType: "core_catalog_item",
+          resourceId: id,
+          ipAddress: ctx.ipAddress,
+          userAgent: ctx.userAgent,
+          payload: { sku: input.sku.toUpperCase(), name: input.name },
+        },
+        tx,
+      );
+    });
+  } catch (err) {
+    if (isDuplicateKeyError(err)) {
+      throw new Error(`An item with SKU "${input.sku.toUpperCase()}" already exists.`);
+    }
+    throw err;
+  }
   revalidatePath("/billing");
   revalidatePath("/inventory");
   return { ok: true, id };
@@ -251,7 +263,11 @@ const createInvoiceSchema = z
     lines: z.array(invoiceLineSchema).min(1).max(200),
     mandi: mandiSchema.optional(),
   })
-  .strict();
+  .strict()
+  .refine(
+    (inv) => (inv.invoiceType === "PATTI") === Boolean(inv.mandi),
+    { message: "Mandi settlement details are required for PATTI invoices and only allowed for PATTI." },
+  );
 
 export async function createInvoiceAction(raw: unknown) {
   const ctx = await requireActionContext({
@@ -278,9 +294,8 @@ export async function createInvoiceAction(raw: unknown) {
       .from(tenantQuotas)
       .where(eq(tenantQuotas.tenantId, ctx.tenantId))
       .limit(1);
-    const monthStart = new Date();
-    monthStart.setUTCDate(1);
-    monthStart.setUTCHours(0, 0, 0, 0);
+    const istToday = todayIsoIst();
+    const monthStart = new Date(`${istToday.slice(0, 7)}-01T00:00:00+05:30`);
     const [monthCount] = await tx
       .select({ value: count() })
       .from(modBillingInvoices)
@@ -320,41 +335,53 @@ export async function createInvoiceAction(raw: unknown) {
       .from(coreParties)
       .where(and(eq(coreParties.id, input.partyId), eq(coreParties.tenantId, ctx.tenantId)))
       .limit(1);
-    if (!party) throw new Error("Party not found in current tenant.");
+    if (!party || !party.active) throw new Error("Active party not found in current tenant.");
 
-    // Cross-tenant FK verification for every referenced item/batch/godown
-    for (const l of input.lines) {
-      if (l.itemId) {
-        const [item] = await tx
-          .select({ id: coreCatalogItems.id })
-          .from(coreCatalogItems)
-          .where(and(eq(coreCatalogItems.id, l.itemId), eq(coreCatalogItems.tenantId, ctx.tenantId)))
-          .limit(1);
-        if (!item) throw new Error("Referenced catalog item does not belong to this tenant.");
+    const uniqueItemIds = Array.from(new Set(input.lines.map((l) => l.itemId).filter((v): v is string => Boolean(v))));
+    const uniqueGodownIds = Array.from(new Set(input.lines.map((l) => l.godownId).filter((v): v is string => Boolean(v))));
+    const uniqueBatchIds = Array.from(new Set(input.lines.map((l) => l.batchId).filter((v): v is string => Boolean(v))));
+
+    if (uniqueItemIds.length > 0) {
+      const foundItems = await tx
+        .select({ id: coreCatalogItems.id, active: coreCatalogItems.active })
+        .from(coreCatalogItems)
+        .where(and(eq(coreCatalogItems.tenantId, ctx.tenantId), inArray(coreCatalogItems.id, uniqueItemIds)));
+      if (foundItems.length !== uniqueItemIds.length || foundItems.some((i) => !i.active)) {
+        throw new Error("One or more referenced catalog items are missing, inactive, or belong to another tenant.");
       }
-      if (l.godownId) {
-        const [g] = await tx
-          .select({ id: modInventoryGodowns.id })
-          .from(modInventoryGodowns)
-          .where(and(eq(modInventoryGodowns.id, l.godownId), eq(modInventoryGodowns.tenantId, ctx.tenantId)))
-          .limit(1);
-        if (!g) throw new Error("Referenced godown does not belong to this tenant.");
+    }
+    if (uniqueGodownIds.length > 0) {
+      const foundGodowns = await tx
+        .select({ id: modInventoryGodowns.id })
+        .from(modInventoryGodowns)
+        .where(and(eq(modInventoryGodowns.tenantId, ctx.tenantId), inArray(modInventoryGodowns.id, uniqueGodownIds)));
+      if (foundGodowns.length !== uniqueGodownIds.length) {
+        throw new Error("One or more referenced godowns do not belong to this tenant.");
       }
-      if (l.batchId) {
-        const [b] = await tx
-          .select({ id: modInventoryBatches.id, itemId: modInventoryBatches.itemId })
-          .from(modInventoryBatches)
-          .where(and(eq(modInventoryBatches.id, l.batchId), eq(modInventoryBatches.tenantId, ctx.tenantId)))
-          .limit(1);
-        if (!b) throw new Error("Referenced batch does not belong to this tenant.");
-        if (l.itemId && b.itemId !== l.itemId) {
+    }
+    if (uniqueBatchIds.length > 0) {
+      const foundBatches = await tx
+        .select({ id: modInventoryBatches.id, itemId: modInventoryBatches.itemId })
+        .from(modInventoryBatches)
+        .where(and(eq(modInventoryBatches.tenantId, ctx.tenantId), inArray(modInventoryBatches.id, uniqueBatchIds)));
+      if (foundBatches.length !== uniqueBatchIds.length) {
+        throw new Error("One or more referenced batches do not belong to this tenant.");
+      }
+      const batchItemMap = new Map(foundBatches.map((b) => [b.id, b.itemId]));
+      for (const l of input.lines) {
+        if (l.batchId && l.itemId && batchItemMap.get(l.batchId) !== l.itemId) {
           throw new Error("Selected batch does not match the line item.");
         }
       }
     }
 
     const taxMode = profile?.taxMode ?? "GST";
-    const seriesKey = input.invoiceType === "PATTI" ? "PATTI" : "INVOICE";
+    const seriesKey =
+      input.invoiceType === "PATTI"
+        ? "PATTI"
+        : input.invoiceType === "FREIGHT_INVOICE"
+          ? "FREIGHT_INVOICE"
+          : "INVOICE";
     const invoiceNumber = await getNextDocumentNumber(ctx.tenantId, seriesKey, tx);
     const invoiceId = nodeCrypto.randomUUID();
     const issueDate = new Date();
@@ -435,7 +462,8 @@ export async function createInvoiceAction(raw: unknown) {
         const qtyStr = toQtyString(l.qty);
         const rateStr = toMoneyString(l.rate);
         const base = mulQtyByRate(qtyStr, rateStr);
-        const effectiveTaxRate = taxMode === "GST" ? l.taxRate : 0;
+        const effectiveTaxRate =
+          taxMode === "GST" && input.invoiceType !== "BILL_OF_SUPPLY" ? l.taxRate : 0;
         let cgst = "0.00";
         let sgst = "0.00";
         let igst = "0.00";
@@ -545,7 +573,7 @@ export async function createInvoiceAction(raw: unknown) {
     return { ok: true, invoiceId, invoiceNumber, grandTotal, docSignatureId };
   });
 
-  if (result.docSignatureId) {
+  if (input.finalizeNow) {
     await dispatchTenantWebhooks({
       tenantId: ctx.tenantId,
       eventType: "invoice.finalized",
@@ -716,6 +744,23 @@ async function finalizeInvoiceInsideTx(
     })
     .where(eq(modBillingInvoices.id, inv.id));
 
+  if (inv.invoiceType === "FREIGHT_INVOICE") {
+    const cf = inv.customFieldsJson as Record<string, unknown> | null;
+    const lrId = typeof cf?.lrId === "string" ? cf.lrId : null;
+    if (lrId) {
+      await tx
+        .update(modLogisticsLrs)
+        .set({ status: "BILLED", updatedAt: now })
+        .where(
+          and(
+            eq(modLogisticsLrs.id, lrId),
+            eq(modLogisticsLrs.tenantId, params.tenantId),
+            eq(modLogisticsLrs.invoiceId, inv.id),
+          ),
+        );
+    }
+  }
+
   await appendAuditLog(
     {
       tenantId: params.tenantId,
@@ -742,9 +787,14 @@ export async function finalizeInvoiceAction(rawInvoiceId: string) {
   });
   const invoiceId = uuidSchema.parse(rawInvoiceId);
 
-  const docId = await db.transaction(async (tx) => {
+  const finalized = await db.transaction(async (tx) => {
+    await tx.select({ id: tenants.id }).from(tenants).where(eq(tenants.id, ctx.tenantId)).limit(1).for("update");
     const [inv] = await tx
-      .select({ partyId: modBillingInvoices.partyId })
+      .select({
+        partyId: modBillingInvoices.partyId,
+        invoiceNumber: modBillingInvoices.invoiceNumber,
+        grandTotal: modBillingInvoices.grandTotal,
+      })
       .from(modBillingInvoices)
       .where(and(eq(modBillingInvoices.id, invoiceId), eq(modBillingInvoices.tenantId, ctx.tenantId)))
       .limit(1);
@@ -768,7 +818,7 @@ export async function finalizeInvoiceAction(rawInvoiceId: string) {
       .where(and(eq(coreParties.id, inv.partyId), eq(coreParties.tenantId, ctx.tenantId)))
       .limit(1);
 
-    return finalizeInvoiceInsideTx(
+    const docSignatureId = await finalizeInvoiceInsideTx(
       {
         tenantId: ctx.tenantId,
         invoiceId,
@@ -783,6 +833,7 @@ export async function finalizeInvoiceAction(rawInvoiceId: string) {
       },
       tx,
     );
+    return { invoiceNumber: inv.invoiceNumber, grandTotal: inv.grandTotal, docSignatureId };
   });
 
   await dispatchTenantWebhooks({
@@ -790,7 +841,9 @@ export async function finalizeInvoiceAction(rawInvoiceId: string) {
     eventType: "invoice.finalized",
     payload: {
       invoiceId,
-      docSignatureId: docId,
+      invoiceNumber: finalized.invoiceNumber,
+      grandTotal: finalized.grandTotal,
+      docSignatureId: finalized.docSignatureId,
     },
   }).catch((err) => {
     logger.error({ err, tenantId: ctx.tenantId, invoiceId }, "Webhook dispatch failed after draft finalize");
@@ -798,7 +851,8 @@ export async function finalizeInvoiceAction(rawInvoiceId: string) {
 
   revalidatePath("/billing");
   revalidatePath("/inventory");
-  return { ok: true, docSignatureId: docId };
+  revalidatePath("/logistics");
+  return { ok: true, docSignatureId: finalized.docSignatureId };
 }
 
 const recordPaymentSchema = z
@@ -820,6 +874,7 @@ export async function recordPaymentAction(raw: unknown) {
   const input = recordPaymentSchema.parse(raw);
 
   const res = await db.transaction(async (tx) => {
+    await tx.select({ id: tenants.id }).from(tenants).where(eq(tenants.id, ctx.tenantId)).limit(1).for("update");
     const [inv] = await tx
       .select()
       .from(modBillingInvoices)
@@ -957,5 +1012,208 @@ export async function recordPaymentAction(raw: unknown) {
 
   revalidatePath("/billing");
   revalidatePath("/recovery");
+  return res;
+}
+
+const cancelInvoiceSchema = z
+  .object({
+    invoiceId: z.string().uuid(),
+    reason: z.string().min(3).max(240).default("Cancelled by administrator"),
+  })
+  .strict();
+
+export async function cancelInvoiceAction(raw: unknown) {
+  const ctx = await requireActionContext({
+    moduleKey: "billing",
+    permission: "delete",
+    rateLimitBucket: "invoice:cancel",
+    rateLimitMax: 30,
+  });
+  const input = cancelInvoiceSchema.parse(raw);
+
+  const res = await db.transaction(async (tx) => {
+    await tx.select({ id: tenants.id }).from(tenants).where(eq(tenants.id, ctx.tenantId)).limit(1).for("update");
+    const [inv] = await tx
+      .select()
+      .from(modBillingInvoices)
+      .where(and(eq(modBillingInvoices.id, input.invoiceId), eq(modBillingInvoices.tenantId, ctx.tenantId)))
+      .limit(1)
+      .for("update");
+
+    if (!inv) throw new Error("Invoice not found.");
+    if (inv.status !== "DRAFT" && inv.status !== "FINALIZED") {
+      throw new Error(`Only DRAFT or unpaid FINALIZED invoices can be cancelled (current status: "${inv.status}").`);
+    }
+    if (compareMoney(inv.paidAmount, "0.00") > 0) {
+      throw new Error(
+        `Cannot cancel ${inv.invoiceNumber} because payments (${inv.paidAmount}) have already been recorded.`,
+      );
+    }
+
+    const now = new Date(Math.floor(Date.now()));
+    const wasFinalized = inv.status === "FINALIZED";
+
+    await tx
+      .update(modBillingInvoices)
+      .set({
+        status: "CANCELLED",
+        notes: [inv.notes, `CANCELLED: ${input.reason}`].filter(Boolean).join(" | ").slice(0, 500),
+        updatedAt: now,
+      })
+      .where(and(eq(modBillingInvoices.id, inv.id), eq(modBillingInvoices.tenantId, ctx.tenantId)));
+
+    // Restore any inventory stock deducted when this invoice was finalized
+    let restoredMovements = 0;
+    if (wasFinalized) {
+      const deducted = await tx
+        .select()
+        .from(modInventoryMovements)
+        .where(
+          and(
+            eq(modInventoryMovements.tenantId, ctx.tenantId),
+            eq(modInventoryMovements.refModule, "billing"),
+            eq(modInventoryMovements.refId, inv.id),
+            eq(modInventoryMovements.movementType, "INVOICE_DEDUCT"),
+          ),
+        );
+      for (const mv of deducted) {
+        if (!mv.batchId) continue;
+        const absQty = mv.qtyDelta.startsWith("-") ? mv.qtyDelta.slice(1) : mv.qtyDelta;
+        if (compareQty(absQty, "0.0000") <= 0) continue;
+        const [batch] = await tx
+          .select()
+          .from(modInventoryBatches)
+          .where(and(eq(modInventoryBatches.id, mv.batchId), eq(modInventoryBatches.tenantId, ctx.tenantId)))
+          .limit(1)
+          .for("update");
+        if (!batch) continue;
+        const restoredBalance = addQty(batch.qtyAvailable, absQty);
+        await tx
+          .update(modInventoryBatches)
+          .set({ qtyAvailable: restoredBalance, updatedAt: now })
+          .where(eq(modInventoryBatches.id, batch.id));
+        await tx.insert(modInventoryMovements).values({
+          id: nodeCrypto.randomUUID(),
+          tenantId: ctx.tenantId,
+          movementType: "ADJUSTMENT",
+          refNumber: inv.invoiceNumber,
+          itemId: mv.itemId,
+          batchId: mv.batchId,
+          godownId: mv.godownId,
+          qtyDelta: absQty,
+          balanceAfter: restoredBalance,
+          refModule: "billing",
+          refId: inv.id,
+          notes: `Stock restored on cancelling ${inv.invoiceNumber}`,
+          createdBy: ctx.userId,
+        });
+        restoredMovements++;
+      }
+    }
+
+    // Detach any LR linked to this invoice and revert BILLED -> POD_VERIFIED
+    await tx
+      .update(modLogisticsLrs)
+      .set({ invoiceId: null, status: "POD_VERIFIED", updatedAt: now })
+      .where(
+        and(
+          eq(modLogisticsLrs.tenantId, ctx.tenantId),
+          eq(modLogisticsLrs.invoiceId, inv.id),
+          eq(modLogisticsLrs.status, "BILLED"),
+        ),
+      );
+    await tx
+      .update(modLogisticsLrs)
+      .set({ invoiceId: null, updatedAt: now })
+      .where(and(eq(modLogisticsLrs.tenantId, ctx.tenantId), eq(modLogisticsLrs.invoiceId, inv.id)));
+
+    if (inv.docSignatureId) {
+      await tx
+        .update(coreDocumentSignatures)
+        .set({ revokedAt: now })
+        .where(
+          and(
+            eq(coreDocumentSignatures.docId, inv.docSignatureId),
+            eq(coreDocumentSignatures.tenantId, ctx.tenantId),
+          ),
+        );
+    }
+
+    if (wasFinalized) {
+      await tx
+        .select({ id: coreParties.id })
+        .from(coreParties)
+        .where(and(eq(coreParties.id, inv.partyId), eq(coreParties.tenantId, ctx.tenantId)))
+        .limit(1)
+        .for("update");
+
+      const [lastLedger] = await tx
+        .select({ entryHash: coreLedgerEntries.entryHash, balanceAfter: coreLedgerEntries.balanceAfter })
+        .from(coreLedgerEntries)
+        .where(and(eq(coreLedgerEntries.tenantId, ctx.tenantId), eq(coreLedgerEntries.partyId, inv.partyId)))
+        .orderBy(desc(coreLedgerEntries.createdAt), desc(coreLedgerEntries.id))
+        .limit(1);
+
+      const prevHash = lastLedger?.entryHash ?? GENESIS_HASH;
+      const balanceAfter = subMoney(lastLedger?.balanceAfter ?? "0.00", inv.grandTotal);
+      const ledgerHash = sha3Hex(
+        `${prevHash}||${ctx.tenantId}||${canonicalJson({
+          credit: inv.grandTotal,
+          debit: "0.00",
+          entryType: "ADJUSTMENT",
+          partyId: inv.partyId,
+          refNumber: inv.invoiceNumber,
+        })}||${now.toISOString()}`,
+      );
+
+      await tx.insert(coreLedgerEntries).values({
+        id: nodeCrypto.randomUUID(),
+        tenantId: ctx.tenantId,
+        partyId: inv.partyId,
+        entryType: "ADJUSTMENT",
+        refModule: "billing",
+        refId: inv.id,
+        refNumber: inv.invoiceNumber,
+        debit: "0.00",
+        credit: inv.grandTotal,
+        balanceAfter,
+        entryDate: now,
+        notes: `Reversal for cancelled invoice: ${input.reason}`.slice(0, 240),
+        prevHash,
+        entryHash: ledgerHash,
+        createdBy: ctx.userId,
+        createdAt: now,
+      });
+    }
+
+    await appendAuditLog(
+      {
+        tenantId: ctx.tenantId,
+        actorUserId: ctx.userId,
+        actorRole: ctx.tenantRole,
+        action: "invoice.cancelled",
+        resourceType: "mod_billing_invoice",
+        resourceId: inv.id,
+        ipAddress: ctx.ipAddress,
+        userAgent: ctx.userAgent,
+        payload: {
+          invoiceNumber: inv.invoiceNumber,
+          previousStatus: inv.status,
+          docSignatureRevoked: Boolean(inv.docSignatureId),
+          restoredMovements,
+          reason: input.reason,
+        },
+      },
+      tx,
+    );
+
+    return { ok: true, invoiceNumber: inv.invoiceNumber, wasFinalized, restoredMovements };
+  });
+
+  revalidatePath("/billing");
+  revalidatePath("/inventory");
+  revalidatePath("/logistics");
+  revalidatePath("/recovery");
+  revalidatePath("/dashboard");
   return res;
 }

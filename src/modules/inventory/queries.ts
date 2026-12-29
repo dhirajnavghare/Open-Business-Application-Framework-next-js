@@ -12,6 +12,7 @@ import {
 } from "@/db/schema";
 import { registerHook } from "@/core/hooks/registry";
 import { compareQty, subQty } from "@/lib/decimal";
+import { todayIsoIst } from "@/lib/date-utils";
 import { parseInventoryConfig } from "./config";
 
 /**
@@ -34,6 +35,8 @@ export function registerInventoryHooks() {
 
     const cfg = parseInventoryConfig(modRow?.configJson);
     const now = new Date();
+    const todayIst = todayIsoIst(now);
+    const todayIstDate = new Date(`${todayIst}T00:00:00.000Z`);
 
     for (const line of payload.lines) {
       if (!line.itemId) continue;
@@ -57,8 +60,11 @@ export function registerInventoryHooks() {
         if (targetBatch.itemId !== line.itemId) {
           throw new Error(`Batch ${targetBatch.batchNumber} does not belong to "${line.description}".`);
         }
-        if (cfg.enforceBatchExpiry && targetBatch.expiryDate && new Date(targetBatch.expiryDate).getTime() < now.getTime()) {
-          throw new Error(`Batch ${targetBatch.batchNumber} for "${line.description}" is expired.`);
+        if (cfg.enforceBatchExpiry && targetBatch.expiryDate) {
+          const expIso = new Date(targetBatch.expiryDate).toISOString().slice(0, 10);
+          if (expIso < todayIst) {
+            throw new Error(`Batch ${targetBatch.batchNumber} for "${line.description}" is expired (${expIso}).`);
+          }
         }
 
         const remaining = subQty(targetBatch.qtyAvailable, line.qty);
@@ -104,7 +110,7 @@ export function registerInventoryHooks() {
       }
       if (cfg.enforceBatchExpiry) {
         conditions.push(
-          or(isNull(modInventoryBatches.expiryDate), gt(modInventoryBatches.expiryDate, now))!,
+          or(isNull(modInventoryBatches.expiryDate), sql`${modInventoryBatches.expiryDate} >= ${todayIstDate}`)!,
         );
       }
 
@@ -164,10 +170,40 @@ export function registerInventoryHooks() {
         });
       }
 
-      if (compareQty(remainingToDeduct, "0.0000") > 0 && !cfg.allowNegativeStock) {
-        throw new Error(
-          `Insufficient stock for "${line.description}" (short by ${remainingToDeduct}).`,
-        );
+      if (compareQty(remainingToDeduct, "0.0000") > 0) {
+        if (!cfg.allowNegativeStock) {
+          throw new Error(
+            `Insufficient stock for "${line.description}" (short by ${remainingToDeduct}).`,
+          );
+        }
+        // When negative stock is explicitly allowed, deduct remaining shortfall from the last batch so ledger stays accurate
+        const lastBatch = candidateBatches[candidateBatches.length - 1]!;
+        const alreadyUpdated = await tx
+          .select({ qtyAvailable: modInventoryBatches.qtyAvailable })
+          .from(modInventoryBatches)
+          .where(eq(modInventoryBatches.id, lastBatch.id))
+          .limit(1);
+        const currentQty = alreadyUpdated[0]?.qtyAvailable ?? "0.0000";
+        const negBal = subQty(currentQty, remainingToDeduct);
+        await tx
+          .update(modInventoryBatches)
+          .set({ qtyAvailable: negBal, updatedAt: now })
+          .where(eq(modInventoryBatches.id, lastBatch.id));
+        await tx.insert(modInventoryMovements).values({
+          id: nodeCrypto.randomUUID(),
+          tenantId: payload.tenantId,
+          movementType: "INVOICE_DEDUCT",
+          refNumber: payload.invoiceNumber,
+          itemId: line.itemId,
+          batchId: lastBatch.id,
+          godownId: lastBatch.godownId,
+          qtyDelta: `-${remainingToDeduct}`,
+          balanceAfter: negBal,
+          refModule: "billing",
+          refId: payload.invoiceId,
+          notes: `Negative-stock shortfall deduction on ${payload.invoiceNumber}`,
+          createdBy: payload.actorUserId,
+        });
       }
     }
   });
@@ -178,7 +214,8 @@ export async function getInventoryWorkspaceData(tenantId: string, conn: DbOrTx =
     .select()
     .from(modInventoryGodowns)
     .where(eq(modInventoryGodowns.tenantId, tenantId))
-    .orderBy(modInventoryGodowns.name);
+    .orderBy(modInventoryGodowns.name)
+    .limit(100);
 
   const batches = await conn
     .select({
@@ -205,7 +242,8 @@ export async function getInventoryWorkspaceData(tenantId: string, conn: DbOrTx =
       and(eq(modInventoryBatches.godownId, modInventoryGodowns.id), eq(modInventoryGodowns.tenantId, tenantId)),
     )
     .where(eq(modInventoryBatches.tenantId, tenantId))
-    .orderBy(sql`${modInventoryBatches.expiryDate} IS NULL ASC`, asc(modInventoryBatches.expiryDate));
+    .orderBy(sql`${modInventoryBatches.expiryDate} IS NULL ASC`, asc(modInventoryBatches.expiryDate))
+    .limit(250);
 
   const movements = await conn
     .select({

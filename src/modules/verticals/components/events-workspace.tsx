@@ -9,7 +9,7 @@ import { Badge, Card, CardContent, CardDescription, CardHeader, CardTitle, Table
 import { Input, Label } from "@/components/ui/fields";
 import { ConfirmDialog, EmptyState, SearchInput } from "@/components/ui/ux";
 import { downloadCsv } from "@/lib/csv";
-import { formatINR } from "@/lib/decimal";
+import { addMoney, formatINR } from "@/lib/decimal";
 import { addEventItemAction, createEventBookingAction, recordEventReturnAction, settleEventBookingAction } from "../actions";
 
 export type EventBookingRow = {
@@ -70,21 +70,31 @@ export function EventsWorkspace({
   const [extraQty, setExtraQty] = useState("10");
   const [extraDamageRate, setExtraDamageRate] = useState("100");
 
-  const overlapDates = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const b of bookings) {
-      counts.set(b.eventDate, (counts.get(b.eventDate) ?? 0) + 1);
+  const overlapIds = useMemo(() => {
+    const active = bookings.filter((b) => b.status !== "SETTLED");
+    const ids = new Set<string>();
+    for (let i = 0; i < active.length; i++) {
+      for (let j = i + 1; j < active.length; j++) {
+        const a = active[i]!;
+        const b = active[j]!;
+        if (a.eventDate <= b.returnDate && b.eventDate <= a.returnDate) {
+          ids.add(a.id);
+          ids.add(b.id);
+        }
+      }
     }
-    return new Set(Array.from(counts.entries()).filter(([, c]) => c > 1).map(([d]) => d));
+    return ids;
   }, [bookings]);
 
-  const dateHasConflict = warnOnOverlap && bookings.some((b) => b.eventDate === eventDate);
+  const dateHasConflict =
+    warnOnOverlap &&
+    bookings.some((b) => b.status !== "SETTLED" && b.eventDate <= returnDate && eventDate <= b.returnDate);
 
   const q = search.trim().toLowerCase();
   const filtered = bookings.filter((b) => !q || `${b.bookingNumber} ${b.eventName} ${b.clientName} ${b.venue} ${b.eventDate}`.toLowerCase().includes(q));
 
-  const totalQuoted = bookings.reduce((sum, b) => sum + Number(b.quotedAmount), 0);
-  const totalDamage = bookings.reduce((sum, b) => sum + Number(b.damageCharge), 0);
+  const totalQuoted = bookings.reduce((sum, b) => addMoney(sum, b.quotedAmount), "0.00");
+  const totalDamage = bookings.reduce((sum, b) => addMoney(sum, b.damageCharge), "0.00");
 
   const submitBooking = (e: React.FormEvent) => {
     e.preventDefault();
@@ -268,7 +278,7 @@ export function EventsWorkspace({
             </div>
             <div className="space-y-1.5">
               <Label htmlFor="evt-dmg">Damage Rate / Piece (₹)</Label>
-              <Input id="evt-dmg" type="number" min="0" step="1" required value={damageRate} onChange={(e) => setDamageRate(e.target.value)} />
+              <Input id="evt-dmg" type="number" min="0" step="0.01" required value={damageRate} onChange={(e) => setDamageRate(e.target.value)} />
             </div>
             <div className="flex items-end sm:col-span-2">
               <Button type="submit" disabled={isPending} className="w-full sm:w-auto">
@@ -307,7 +317,7 @@ export function EventsWorkspace({
               </TableHeader>
               <TableBody>
                 {filtered.map((b) => {
-                  const isOverlap = warnOnOverlap && overlapDates.has(b.eventDate);
+                  const isOverlap = warnOnOverlap && overlapIds.has(b.id);
                   return (
                     <TableRow key={b.id}>
                       <TableCell className="font-mono text-xs font-semibold align-top">{b.bookingNumber}</TableCell>
@@ -346,23 +356,29 @@ export function EventsWorkspace({
                                 Out {it.qtyIssued} • Ret {it.qtyReturned} • Dmg {it.qtyDamaged} ({formatINR(it.damageRate)}/pc)
                               </div>
                               {returningItemId === it.id && (
-                                <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-                                  <Input
-                                    type="number"
-                                    min="0"
-                                    aria-label={`Quantity returned for ${it.itemName}`}
-                                    className="h-7 w-16 text-xs"
-                                    value={qtyReturned}
-                                    onChange={(e) => setQtyReturned(e.target.value)}
-                                  />
-                                  <Input
-                                    type="number"
-                                    min="0"
-                                    aria-label={`Quantity damaged for ${it.itemName}`}
-                                    className="h-7 w-16 text-xs"
-                                    value={qtyDamaged}
-                                    onChange={(e) => setQtyDamaged(e.target.value)}
-                                  />
+                                <div className="mt-1.5 flex flex-wrap items-end gap-1.5">
+                                  <div className="space-y-0.5">
+                                    <span className="block text-[10px] font-medium text-slate-600">Returned</span>
+                                    <Input
+                                      type="number"
+                                      min="0"
+                                      aria-label={`Quantity returned for ${it.itemName}`}
+                                      className="h-9 w-16 text-xs sm:h-8"
+                                      value={qtyReturned}
+                                      onChange={(e) => setQtyReturned(e.target.value)}
+                                    />
+                                  </div>
+                                  <div className="space-y-0.5">
+                                    <span className="block text-[10px] font-medium text-slate-600">Damaged</span>
+                                    <Input
+                                      type="number"
+                                      min="0"
+                                      aria-label={`Quantity damaged for ${it.itemName}`}
+                                      className="h-9 w-16 text-xs sm:h-8"
+                                      value={qtyDamaged}
+                                      onChange={(e) => setQtyDamaged(e.target.value)}
+                                    />
+                                  </div>
                                   <Button size="sm" disabled={isPending} onClick={() => submitReturn(it.id)}>Save</Button>
                                   <Button size="sm" variant="ghost" aria-label={`Cancel return edit for ${it.itemName}`} onClick={() => setReturningItemId(null)}>×</Button>
                                 </div>
@@ -371,30 +387,40 @@ export function EventsWorkspace({
                           ))}
                           {b.status !== "SETTLED" && (
                             addingItemBookingId === b.id ? (
-                              <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                                <Input
-                                  aria-label="Extra item name"
-                                  className="h-7 w-28 text-xs"
-                                  value={extraItemName}
-                                  onChange={(e) => setExtraItemName(e.target.value)}
-                                  placeholder="Tables / Tents"
-                                />
-                                <Input
-                                  type="number"
-                                  min="1"
-                                  aria-label="Extra item quantity"
-                                  className="h-7 w-14 text-xs"
-                                  value={extraQty}
-                                  onChange={(e) => setExtraQty(e.target.value)}
-                                />
-                                <Input
-                                  type="number"
-                                  min="0"
-                                  aria-label="Extra item damage rate"
-                                  className="h-7 w-16 text-xs"
-                                  value={extraDamageRate}
-                                  onChange={(e) => setExtraDamageRate(e.target.value)}
-                                />
+                              <div className="flex flex-wrap items-end gap-1.5 pt-1">
+                                <div className="space-y-0.5">
+                                  <span className="block text-[10px] font-medium text-slate-600">Item</span>
+                                  <Input
+                                    aria-label="Extra item name"
+                                    className="h-9 w-28 text-xs sm:h-8"
+                                    value={extraItemName}
+                                    onChange={(e) => setExtraItemName(e.target.value)}
+                                    placeholder="Tables / Tents"
+                                  />
+                                </div>
+                                <div className="space-y-0.5">
+                                  <span className="block text-[10px] font-medium text-slate-600">Qty</span>
+                                  <Input
+                                    type="number"
+                                    min="1"
+                                    aria-label="Extra item quantity"
+                                    className="h-9 w-14 text-xs sm:h-8"
+                                    value={extraQty}
+                                    onChange={(e) => setExtraQty(e.target.value)}
+                                  />
+                                </div>
+                                <div className="space-y-0.5">
+                                  <span className="block text-[10px] font-medium text-slate-600">Dmg ₹</span>
+                                  <Input
+                                    type="number"
+                                    min="0"
+                                    step="0.01"
+                                    aria-label="Extra item damage rate"
+                                    className="h-9 w-16 text-xs sm:h-8"
+                                    value={extraDamageRate}
+                                    onChange={(e) => setExtraDamageRate(e.target.value)}
+                                  />
+                                </div>
                                 <Button size="sm" disabled={isPending} onClick={() => submitExtraItem(b.id)}>Add</Button>
                                 <Button size="sm" variant="ghost" aria-label="Cancel add item" onClick={() => setAddingItemBookingId(null)}>×</Button>
                               </div>

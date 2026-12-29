@@ -43,6 +43,12 @@ export function proxy(request: NextRequest) {
 
   const isDev = process.env.NODE_ENV !== "production";
   const isProd = process.env.NODE_ENV === "production";
+  const isHttps =
+    isProd &&
+    (request.nextUrl.protocol === "https:" ||
+      (process.env.TRUST_PROXY_HEADERS === "true" &&
+        request.headers.get("x-forwarded-proto") === "https") ||
+      Boolean(process.env.APP_URL?.startsWith("https://")));
   const csp = [
     "default-src 'self'",
     `script-src 'self' 'nonce-${nonce}' 'strict-dynamic'${isDev ? " 'unsafe-eval'" : ""}`,
@@ -54,7 +60,7 @@ export function proxy(request: NextRequest) {
     "base-uri 'self'",
     "form-action 'self'",
     "object-src 'none'",
-    ...(isProd ? ["upgrade-insecure-requests"] : []),
+    ...(isHttps ? ["upgrade-insecure-requests"] : []),
   ].join("; ");
 
   const requestHeaders = new Headers(request.headers);
@@ -83,7 +89,7 @@ export function proxy(request: NextRequest) {
       const loginUrl = new URL("/login", request.url);
       loginUrl.searchParams.set("next", `${pathname}${search}`);
       const redirectRes = NextResponse.redirect(loginUrl);
-      applySecurityHeaders(redirectRes, csp, pathname);
+      applySecurityHeaders(redirectRes, csp, pathname, isHttps);
       return redirectRes;
     }
   }
@@ -91,11 +97,11 @@ export function proxy(request: NextRequest) {
   const response = NextResponse.next({
     request: { headers: requestHeaders },
   });
-  applySecurityHeaders(response, csp, pathname);
+  applySecurityHeaders(response, csp, pathname, isHttps);
   return response;
 }
 
-function applySecurityHeaders(response: NextResponse, csp: string, pathname: string) {
+function applySecurityHeaders(response: NextResponse, csp: string, pathname: string, isHttps: boolean) {
   response.headers.set("Content-Security-Policy", csp);
   response.headers.set("X-Frame-Options", "DENY");
   response.headers.set("X-Content-Type-Options", "nosniff");
@@ -116,7 +122,7 @@ function applySecurityHeaders(response: NextResponse, csp: string, pathname: str
     response.headers.set("Vary", "Cookie, Authorization");
     response.headers.set("X-Robots-Tag", "noindex, nofollow");
   }
-  if (process.env.NODE_ENV === "production") {
+  if (isHttps) {
     response.headers.set(
       "Strict-Transport-Security",
       "max-age=63072000; includeSubDomains; preload",

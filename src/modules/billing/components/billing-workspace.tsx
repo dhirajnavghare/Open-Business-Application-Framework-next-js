@@ -7,6 +7,7 @@ import { toast } from "sonner";
 import {
   CheckCircle2,
   CreditCard,
+  Download,
   FileText,
   PackagePlus,
   Plus,
@@ -14,8 +15,10 @@ import {
   ShieldCheck,
   Trash2,
   UserPlus,
+  XCircle,
 } from "lucide-react";
 import {
+  cancelInvoiceAction,
   createCatalogItemAction,
   createInvoiceAction,
   createPartyAction,
@@ -26,7 +29,9 @@ import { useTerminology } from "@/components/providers/terminology-provider";
 import { Button } from "@/components/ui/button";
 import { Badge, Card, CardContent, CardDescription, CardHeader, CardTitle, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/card";
 import { Input, Label, Select } from "@/components/ui/fields";
-import { EmptyState, InlineHint, SearchInput, TabBar } from "@/components/ui/ux";
+import { ConfirmDialog, EmptyState, InlineHint, SearchInput, TabBar } from "@/components/ui/ux";
+import { downloadCsv } from "@/lib/csv";
+import { todayIsoIst } from "@/lib/date-utils";
 import {
   addMoney,
   compareMoney,
@@ -40,10 +45,12 @@ import { computeMultiLineInvoiceTotals } from "@/modules/billing/math";
 import { formatDateShort } from "@/lib/utils";
 
 type BillingWorkspaceProps = {
+  initialTab?: "invoices" | "new" | "parties" | "items" | "payments";
   taxMode: string;
   enableMandiPatti: boolean;
   enableThermal80mm?: boolean;
   canFinalize?: boolean;
+  canCancel?: boolean;
   defaultTemplate: "a4_gst_invoice" | "thermal_80mm" | "a5_bilingual_patti" | "lr_3copy_bilty";
   invoices: Array<{
     id: string;
@@ -77,10 +84,12 @@ const INVOICE_STATUS_META: Record<string, { label: string; variant: "success" | 
 };
 
 export function BillingWorkspace({
+  initialTab = "invoices",
   taxMode,
   enableMandiPatti,
   enableThermal80mm = true,
   canFinalize = true,
+  canCancel = false,
   defaultTemplate,
   invoices,
   parties,
@@ -93,12 +102,15 @@ export function BillingWorkspace({
   const invoiceTerm = t("invoice", "Invoice");
   const itemTerm = t("item", "Item");
 
-  const [tab, setTab] = useState<"invoices" | "new" | "parties" | "items" | "payments">("invoices");
+  const [tab, setTab] = useState<"invoices" | "new" | "parties" | "items" | "payments">(initialTab);
+  const [gstrMonth, setGstrMonth] = useState(() => todayIsoIst().slice(0, 7));
   const [busy, setBusy] = useState(false);
 
   // Filters
   const [invSearch, setInvSearch] = useState("");
   const [invStatus, setInvStatus] = useState<string>("ALL");
+  const [cancelTarget, setCancelTarget] = useState<{ id: string; invoiceNumber: string; status: string } | null>(null);
+  const [cancelReason, setCancelReason] = useState("");
 
   // Invoice form state
   const [partyId, setPartyId] = useState(parties[0]?.id ?? "");
@@ -167,8 +179,16 @@ export function BillingWorkspace({
     });
   }, [invoices, invSearch, invStatus]);
 
-  const totalBilled = invoices.reduce((acc, inv) => addMoney(acc, inv.grandTotal), "0.00");
-  const totalCollected = invoices.reduce((acc, inv) => addMoney(acc, inv.paidAmount), "0.00");
+  const activeInvoices = useMemo(
+    () => invoices.filter((i) => i.status !== "CANCELLED" && i.status !== "DRAFT"),
+    [invoices],
+  );
+  const draftCount = useMemo(
+    () => invoices.filter((i) => i.status === "DRAFT").length,
+    [invoices],
+  );
+  const totalBilled = activeInvoices.reduce((acc, inv) => addMoney(acc, inv.grandTotal), "0.00");
+  const totalCollected = activeInvoices.reduce((acc, inv) => addMoney(acc, inv.paidAmount), "0.00");
   const totalPendingRaw = subMoney(totalBilled, totalCollected);
   const totalPending = compareMoney(totalPendingRaw, "0.00") > 0 ? totalPendingRaw : "0.00";
 
@@ -188,8 +208,11 @@ export function BillingWorkspace({
           detail: `Net ${Number(netKg).toFixed(2)} kg • Gross ${formatINR(grossVal)} − Deductions ${formatINR(deductions)}`,
         };
       }
-      const calc = computeMultiLineInvoiceTotals(lines, { taxMode, isInterState });
-      if (Number(calc.taxTotal) > 0) {
+      const calc = computeMultiLineInvoiceTotals(lines, {
+        taxMode: invoiceType === "BILL_OF_SUPPLY" ? "NON_GST" : taxMode,
+        isInterState,
+      });
+      if (compareMoney(calc.taxTotal, "0.00") > 0) {
         return {
           label: "Estimated Total",
           total: calc.grandTotal,
@@ -248,11 +271,12 @@ export function BillingWorkspace({
     }
     setBusy(true);
     try {
+      const effectiveTaxEnabled = taxMode === "GST" && invoiceType !== "BILL_OF_SUPPLY";
       const payload = {
         partyId,
         invoiceType,
         printTemplate: template,
-        isInterState,
+        isInterState: effectiveTaxEnabled && isInterState,
         finalizeNow,
         lines:
           invoiceType === "PATTI"
@@ -272,7 +296,7 @@ export function BillingWorkspace({
                 qty: Number(ln.qty),
                 unit: items.find((x) => x.id === ln.itemId)?.unit ?? "PCS",
                 rate: Number(ln.rate),
-                taxRate: taxMode === "GST" ? Number(ln.taxRate) : 0,
+                taxRate: effectiveTaxEnabled ? Number(ln.taxRate) : 0,
               })),
         ...(invoiceType === "PATTI"
           ? {
@@ -293,6 +317,22 @@ export function BillingWorkspace({
       toast.success(
         `${invoiceTerm} ${res.invoiceNumber} saved${res.docSignatureId ? " and signed!" : " as a draft."}`,
       );
+      setLines([
+        {
+          id: `line-${Date.now()}`,
+          itemId: items[0]?.id ?? "",
+          description: items[0]?.name ?? "",
+          qty: "1",
+          rate: items[0]?.salePrice ?? "0",
+          taxRate: items[0]?.taxRate ?? (taxMode === "GST" ? "18" : "0"),
+        },
+      ]);
+      setIsInterState(false);
+      setCommodity("Soybean / सोयाबीन");
+      setBagsCount("10");
+      setGrossWt("520");
+      setTareWt("20");
+      setRateQtl("4600");
       setTab("invoices");
       router.refresh();
     } catch (err) {
@@ -313,6 +353,45 @@ export function BillingWorkspace({
     } finally {
       setBusy(false);
     }
+  };
+
+  const handleConfirmCancel = async () => {
+    if (!cancelTarget) return;
+    setBusy(true);
+    try {
+      await cancelInvoiceAction({
+        invoiceId: cancelTarget.id,
+        reason: cancelReason.trim() || "Cancelled from billing workspace",
+      });
+      toast.success(`Cancelled ${cancelTarget.invoiceNumber}.`);
+      setCancelTarget(null);
+      setCancelReason("");
+      router.refresh();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not cancel this bill.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleExportInvoicesCsv = () => {
+    downloadCsv(
+      "invoices",
+      ["Bill No.", partyTerm, "Date", "Subtotal", "CGST", "SGST", "IGST", "Total", "Paid", "Status", "Verification ID"],
+      filteredInvoices.map((inv) => [
+        inv.invoiceNumber,
+        inv.partyName,
+        formatDateShort(inv.issueDate),
+        inv.subtotal,
+        inv.cgstTotal,
+        inv.sgstTotal,
+        inv.igstTotal,
+        inv.grandTotal,
+        inv.paidAmount,
+        inv.status,
+        inv.docSignatureId ?? "",
+      ]),
+    );
   };
 
   const handleCreateParty = async (e: React.FormEvent) => {
@@ -419,7 +498,9 @@ export function BillingWorkspace({
       <div className="grid gap-3 sm:grid-cols-3">
         <Card>
           <CardHeader className="pb-4">
-            <CardDescription>Total Billed</CardDescription>
+            <CardDescription>
+              Finalized Billed{draftCount > 0 ? ` (${draftCount} draft${draftCount === 1 ? "" : "s"} excluded)` : ""}
+            </CardDescription>
             <CardTitle className="text-2xl">{formatINR(totalBilled)}</CardTitle>
           </CardHeader>
         </Card>
@@ -457,7 +538,40 @@ export function BillingWorkspace({
               <option value="FINALIZED">Final / Unpaid</option>
               <option value="PARTIAL">Part Paid</option>
               <option value="PAID">Paid</option>
+              <option value="CANCELLED">Cancelled</option>
             </Select>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={handleExportInvoicesCsv}
+              disabled={filteredInvoices.length === 0}
+            >
+              <Download className="h-3.5 w-3.5" aria-hidden="true" /> Export CSV
+            </Button>
+            {canFinalize && taxMode === "GST" && (
+              <div className="flex flex-wrap items-center gap-1.5 sm:ml-auto">
+                <Input
+                  type="month"
+                  aria-label="GSTR-1 export month"
+                  value={gstrMonth}
+                  onChange={(e) => setGstrMonth(e.target.value)}
+                  className="h-9 w-36 text-xs"
+                />
+                <a
+                  href={`/api/exports/gstr1?month=${encodeURIComponent(gstrMonth)}&format=json`}
+                  className="inline-flex min-h-9 items-center gap-1 rounded-md border border-teal-300 bg-teal-50 px-2.5 text-xs font-medium text-teal-900 hover:bg-teal-100"
+                >
+                  <Download className="h-3.5 w-3.5" aria-hidden="true" /> GSTR-1 JSON
+                </a>
+                <a
+                  href={`/api/exports/gstr1?month=${encodeURIComponent(gstrMonth)}&format=csv`}
+                  className="inline-flex min-h-9 items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 text-xs font-medium text-slate-800 hover:bg-slate-50"
+                >
+                  GSTR-1 CSV
+                </a>
+              </div>
+            )}
           </div>
           <CardContent className="p-0">
             {filteredInvoices.length === 0 ? (
@@ -541,6 +655,26 @@ export function BillingWorkspace({
                             >
                               <Printer className="h-3.5 w-3.5" aria-hidden="true" />
                             </Link>
+                            {canCancel &&
+                              (inv.status === "DRAFT" || inv.status === "FINALIZED") &&
+                              compareMoney(inv.paidAmount, "0.00") === 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setCancelTarget({
+                                      id: inv.id,
+                                      invoiceNumber: inv.invoiceNumber,
+                                      status: inv.status,
+                                    })
+                                  }
+                                  disabled={busy}
+                                  aria-label={`Cancel ${inv.invoiceNumber}`}
+                                  title="Cancel unpaid bill"
+                                  className="inline-flex min-h-9 min-w-9 sm:min-h-8 sm:min-w-8 items-center justify-center rounded-md border border-red-200 bg-white px-2 py-1 text-xs text-red-700 hover:bg-red-50 disabled:opacity-50"
+                                >
+                                  <XCircle className="h-3.5 w-3.5" aria-hidden="true" />
+                                </button>
+                              )}
                           </div>
                         </TableCell>
                       </TableRow>
@@ -593,9 +727,16 @@ export function BillingWorkspace({
                 <Select
                   id="bill-type"
                   value={invoiceType}
-                  onChange={(e) => setInvoiceType(e.target.value as "TAX_INVOICE" | "BILL_OF_SUPPLY" | "PATTI")}
+                  onChange={(e) => {
+                    const nextType = e.target.value as "TAX_INVOICE" | "BILL_OF_SUPPLY" | "PATTI";
+                    setInvoiceType(nextType);
+                    if (nextType === "BILL_OF_SUPPLY") {
+                      setIsInterState(false);
+                      setLines((prev) => prev.map((ln) => ({ ...ln, taxRate: "0" })));
+                    }
+                  }}
                 >
-                  {taxMode !== "NON_GST" && <option value="TAX_INVOICE">Tax Invoice (GST)</option>}
+                  {taxMode === "GST" && <option value="TAX_INVOICE">Tax Invoice (GST)</option>}
                   <option value="BILL_OF_SUPPLY">Bill of Supply (Non-GST)</option>
                   {enableMandiPatti && <option value="PATTI">Bilingual Mandi Patti</option>}
                 </Select>
@@ -696,8 +837,8 @@ export function BillingWorkspace({
                               step="0.01"
                               min="0"
                               max="50"
-                              disabled={taxMode !== "GST"}
-                              value={taxMode === "GST" ? ln.taxRate : "0"}
+                              disabled={taxMode !== "GST" || invoiceType === "BILL_OF_SUPPLY"}
+                              value={taxMode === "GST" && invoiceType !== "BILL_OF_SUPPLY" ? ln.taxRate : "0"}
                               onChange={(e) => updateLine(ln.id, { taxRate: e.target.value })}
                             />
                           </div>
@@ -767,7 +908,7 @@ export function BillingWorkspace({
               </div>
 
               <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center sm:gap-5 sm:col-span-2 lg:col-span-3">
-                {invoiceType !== "PATTI" && taxMode === "GST" && (
+                {invoiceType === "TAX_INVOICE" && taxMode === "GST" && (
                   <label className="flex items-center gap-2 text-sm text-slate-800 cursor-pointer">
                     <input type="checkbox" checked={isInterState} onChange={(e) => setIsInterState(e.target.checked)} className="h-4 w-4 accent-teal-700" />
                     Buyer is in another state (charge IGST)
@@ -876,8 +1017,8 @@ export function BillingWorkspace({
                   <div className="space-y-1.5"><Label htmlFor="item-hsn">HSN/SAC</Label><Input id="item-hsn" value={iHsn} onChange={(e) => setIHsn(e.target.value)} /></div>
                 </div>
                 <div className="grid grid-cols-2 gap-2">
-                  <div className="space-y-1.5"><Label htmlFor="item-price">Sale Price (₹)</Label><Input id="item-price" type="number" step="0.01" value={iPrice} onChange={(e) => setIPrice(e.target.value)} /></div>
-                  <div className="space-y-1.5"><Label htmlFor="item-tax">GST %</Label><Input id="item-tax" type="number" step="0.01" value={iTax} onChange={(e) => setITax(e.target.value)} /></div>
+                  <div className="space-y-1.5"><Label htmlFor="item-price">Sale Price (₹)</Label><Input id="item-price" type="number" step="0.01" min="0" required value={iPrice} onChange={(e) => setIPrice(e.target.value)} /></div>
+                  <div className="space-y-1.5"><Label htmlFor="item-tax">GST %</Label><Input id="item-tax" type="number" step="0.01" min="0" max="50" required value={iTax} onChange={(e) => setITax(e.target.value)} /></div>
                 </div>
                 <Button type="submit" className="w-full" disabled={busy}>Save {itemTerm}</Button>
               </form>
@@ -1001,6 +1142,34 @@ export function BillingWorkspace({
           </Card>
         </div>
       )}
+      <ConfirmDialog
+        open={Boolean(cancelTarget)}
+        title={cancelTarget ? `Cancel ${cancelTarget.invoiceNumber}?` : "Cancel bill?"}
+        description={
+          cancelTarget?.status === "FINALIZED"
+            ? "This marks the bill as Cancelled, restores linked stock & LRs, posts a ledger reversal, and revokes its QR seal. This cannot be undone."
+            : "This will mark the draft bill as Cancelled so it cannot be finalized or paid."
+        }
+        confirmLabel="Cancel Bill"
+        destructive
+        busy={busy}
+        onCancel={() => {
+          setCancelTarget(null);
+          setCancelReason("");
+        }}
+        onConfirm={handleConfirmCancel}
+      >
+        <div className="space-y-1.5">
+          <Label htmlFor="cancel-invoice-reason">Cancellation Reason (optional)</Label>
+          <Input
+            id="cancel-invoice-reason"
+            maxLength={200}
+            placeholder="e.g., Duplicate entry or customer changed order"
+            value={cancelReason}
+            onChange={(e) => setCancelReason(e.target.value)}
+          />
+        </div>
+      </ConfirmDialog>
     </div>
   );
 }

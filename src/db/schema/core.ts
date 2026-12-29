@@ -380,15 +380,20 @@ export const coreIdempotencyKeys = mysqlTable(
   },
   (t) => [
     uniqueIndex("uq_idempotency_scope_key").on(t.tenantId, t.scope, t.idempotencyKey),
+    index("idx_idempotency_created").on(t.createdAt),
   ],
 );
 
-export const coreRateLimits = mysqlTable("core_rate_limits", {
-  bucketKey: varchar("bucket_key", { length: 190 }).primaryKey(),
-  windowStart: bigint("window_start", { mode: "number" }).notNull(),
-  hitCount: int("hit_count").notNull().default(1),
-  expiresAt: bigint("expires_at", { mode: "number" }).notNull(),
-});
+export const coreRateLimits = mysqlTable(
+  "core_rate_limits",
+  {
+    bucketKey: varchar("bucket_key", { length: 190 }).primaryKey(),
+    windowStart: bigint("window_start", { mode: "number" }).notNull(),
+    hitCount: int("hit_count").notNull().default(1),
+    expiresAt: bigint("expires_at", { mode: "number" }).notNull(),
+  },
+  (t) => [index("idx_rate_limits_expires").on(t.expiresAt)],
+);
 
 export const coreWebhooks = mysqlTable(
   "core_webhooks",
@@ -422,7 +427,10 @@ export const coreWebhookDeliveries = mysqlTable(
     error: varchar("error", { length: 400 }),
     createdAt: createdAtCol(),
   },
-  (t) => [index("idx_webhook_deliveries_tenant").on(t.tenantId, t.webhookId)],
+  (t) => [
+    index("idx_webhook_deliveries_tenant").on(t.tenantId, t.webhookId),
+    index("idx_webhook_deliveries_created").on(t.createdAt),
+  ],
 );
 
 export const coreDocumentSignatures = mysqlTable(

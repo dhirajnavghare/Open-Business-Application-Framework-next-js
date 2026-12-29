@@ -7,9 +7,9 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Badge, Card, CardContent, CardDescription, CardHeader, CardTitle, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/card";
 import { Input, Label, Select } from "@/components/ui/fields";
-import { EmptyState, SearchInput } from "@/components/ui/ux";
+import { ConfirmDialog, EmptyState, SearchInput } from "@/components/ui/ux";
 import { downloadCsv } from "@/lib/csv";
-import { formatINR } from "@/lib/decimal";
+import { addMoney, formatINR } from "@/lib/decimal";
 import { gateCheckInAction, gateCheckOutAction } from "../actions";
 
 export type GateEntryRow = {
@@ -42,6 +42,7 @@ export function GateWorkspace({
   const router = useRouter();
   const [search, setSearch] = useState("");
   const [isPending, startTransition] = useTransition();
+  const [checkoutTarget, setCheckoutTarget] = useState<GateEntryRow | null>(null);
 
   const [vehicleNumber, setVehicleNumber] = useState("");
   const [transporterName, setTransporterName] = useState("");
@@ -57,7 +58,7 @@ export function GateWorkspace({
   const avgTat = exitedEntries.length
     ? Math.round(exitedEntries.reduce((sum, e) => sum + (e.tatMinutes ?? 0), 0) / exitedEntries.length)
     : 0;
-  const totalDetention = entries.reduce((sum, e) => sum + Number(e.detentionAmount), 0);
+  const totalDetention = entries.reduce((sum, e) => addMoney(sum, e.detentionAmount), "0.00");
 
   const q = search.trim().toLowerCase();
   const filtered = entries.filter((e) => !q || `${e.passNumber} ${e.vehicleNumber} ${e.transporterName} ${e.dockNumber ?? ""}`.toLowerCase().includes(q));
@@ -93,6 +94,7 @@ export function GateWorkspace({
       try {
         const res = await gateCheckOutAction(id);
         toast.success(`${passNumber} exited. TAT ${res.tatMinutes} min, detention ${formatINR(res.detentionAmount)}.`);
+        setCheckoutTarget(null);
         router.refresh();
       } catch (err) {
         toast.error(err instanceof Error ? err.message : "Could not check out vehicle.");
@@ -247,7 +249,7 @@ export function GateWorkspace({
                     </TableCell>
                     <TableCell className="text-right">
                       {entry.status === "INSIDE" ? (
-                        <Button size="sm" variant="outline" disabled={isPending} onClick={() => handleCheckOut(entry.id, entry.passNumber)}>
+                        <Button size="sm" variant="outline" disabled={isPending} onClick={() => setCheckoutTarget(entry)}>
                           <LogOut className="h-3.5 w-3.5" aria-hidden="true" /> Check Out
                         </Button>
                       ) : (
@@ -261,6 +263,17 @@ export function GateWorkspace({
           )}
         </CardContent>
       </Card>
+      <ConfirmDialog
+        open={Boolean(checkoutTarget)}
+        title={`Check out ${checkoutTarget?.vehicleNumber ?? ""}?`}
+        description={`This closes gate pass ${checkoutTarget?.passNumber ?? ""} now and locks final turnaround minutes and detention charges.`}
+        confirmLabel="Confirm Check Out"
+        busy={isPending}
+        onCancel={() => setCheckoutTarget(null)}
+        onConfirm={() => {
+          if (checkoutTarget) handleCheckOut(checkoutTarget.id, checkoutTarget.passNumber);
+        }}
+      />
     </div>
   );
 }

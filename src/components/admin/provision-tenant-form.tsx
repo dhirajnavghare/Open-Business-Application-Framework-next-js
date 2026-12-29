@@ -291,8 +291,9 @@ export function ProvisionTenantForm({ initialPresetKey }: { initialPresetKey?: s
                 id="ownerPassword"
                 type={showPassword ? "text" : "password"}
                 required
-                minLength={8}
-                placeholder="At least 8 characters"
+                minLength={12}
+                maxLength={128}
+                placeholder="At least 12 characters"
                 value={ownerPassword}
                 onChange={(e) => setOwnerPassword(e.target.value)}
                 className="pr-11"

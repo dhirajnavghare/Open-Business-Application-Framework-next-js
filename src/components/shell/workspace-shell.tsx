@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect } from "react";
+import React, { useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
@@ -11,12 +11,14 @@ import {
   Globe,
   Hammer,
   Handshake,
+  HelpCircle,
   LayoutDashboard,
   LayoutGrid,
   LogOut,
   MessageCircleMore,
   ReceiptIndianRupee,
   Scale,
+  Search,
   ShieldAlert,
   ShieldCheck,
   Stethoscope,
@@ -30,6 +32,8 @@ import { toast } from "sonner";
 import { MODULE_MANIFESTS, type ModuleKey } from "@/core/config/modules";
 import type { TenantBlueprint } from "@/core/config/tenant-blueprint";
 import { TerminologyProvider } from "@/components/providers/terminology-provider";
+import { CommandPalette } from "@/components/shell/command-palette";
+import { useFocusTrap } from "@/components/ui/ux";
 import { signOut } from "@/lib/auth-client";
 import { clearOfflineExpensesDb } from "@/lib/offline-queue";
 import { cn, getContrastForeground } from "@/lib/utils";
@@ -81,27 +85,16 @@ export function WorkspaceShell({
 }) {
   const pathname = usePathname();
   const router = useRouter();
-  const [mobileOpen, setMobileOpen] = React.useState(false);
-  const [signingOut, setSigningOut] = React.useState(false);
+  const [mobileOpen, setMobileOpen] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [helpOpen, setHelpOpen] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
+  const drawerRef = useRef<HTMLDivElement>(null);
 
   const primaryBg = blueprint.profile.primaryColor || "#0f766e";
   const primaryFg = getContrastForeground(primaryBg);
 
-  useEffect(() => {
-    if (!mobileOpen) return;
-    const prevFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setMobileOpen(false);
-    };
-    window.addEventListener("keydown", onKey);
-    return () => {
-      document.body.style.overflow = prevOverflow;
-      window.removeEventListener("keydown", onKey);
-      prevFocused?.focus();
-    };
-  }, [mobileOpen]);
+  useFocusTrap(mobileOpen, drawerRef, () => setMobileOpen(false));
 
   const navItems = blueprint.enabledModules
     .filter((key: ModuleKey) => {
@@ -213,8 +206,19 @@ export function WorkspaceShell({
             <Link
               href="/platform-admin"
               onClick={() => setMobileOpen(false)}
-              aria-current={pathname === "/platform-admin" ? "page" : undefined}
-              className="flex min-h-11 items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium text-slate-200 hover:bg-white/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400"
+              aria-current={
+                pathname === "/platform-admin" ||
+                (pathname.startsWith("/platform-admin/") && !pathname.startsWith("/platform-admin/security"))
+                  ? "page"
+                  : undefined
+              }
+              className={cn(
+                "flex min-h-11 items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400",
+                pathname === "/platform-admin" ||
+                  (pathname.startsWith("/platform-admin/") && !pathname.startsWith("/platform-admin/security"))
+                  ? "bg-white/15 text-white"
+                  : "text-slate-200 hover:bg-white/10 hover:text-white",
+              )}
             >
               <Building2 className="h-4 w-4 shrink-0" aria-hidden="true" />
               All Businesses
@@ -222,8 +226,13 @@ export function WorkspaceShell({
             <Link
               href="/platform-admin/security"
               onClick={() => setMobileOpen(false)}
-              aria-current={pathname === "/platform-admin/security" ? "page" : undefined}
-              className="flex min-h-11 items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium text-slate-200 hover:bg-white/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400"
+              aria-current={pathname.startsWith("/platform-admin/security") ? "page" : undefined}
+              className={cn(
+                "flex min-h-11 items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400",
+                pathname.startsWith("/platform-admin/security")
+                  ? "bg-white/15 text-white"
+                  : "text-slate-200 hover:bg-white/10 hover:text-white",
+              )}
             >
               <ShieldCheck className="h-4 w-4 shrink-0 text-teal-400" aria-hidden="true" />
               Security & Keys
@@ -289,7 +298,7 @@ export function WorkspaceShell({
             aria-modal="true"
             aria-label="Workspace menu"
           >
-            <div className="relative w-64 max-w-[85vw]">{sidebarContent}</div>
+            <div ref={drawerRef} className="relative w-64 max-w-[85vw]">{sidebarContent}</div>
             <button
               type="button"
               aria-label="Close navigation backdrop"
@@ -322,19 +331,51 @@ export function WorkspaceShell({
                 )}
               </div>
             </div>
-            <div className="flex shrink-0 items-center gap-2">
-              <Badge variant="pqc" className="hidden sm:inline-flex">
+            <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+              <button
+                type="button"
+                onClick={() => setPaletteOpen(true)}
+                aria-label="Quick search and commands"
+                aria-keyshortcuts="Meta+k Control+k"
+                className="inline-flex min-h-9 items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-2.5 text-xs font-medium text-slate-600 transition hover:border-slate-300 hover:bg-slate-100 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--obaf-primary)] cursor-pointer"
+              >
+                <Search className="h-3.5 w-3.5" aria-hidden="true" />
+                <span className="hidden md:inline">Quick Jump…</span>
+                <kbd className="hidden rounded border border-slate-300 bg-white px-1 font-mono text-[10px] text-slate-500 md:inline">
+                  ⌘K
+                </kbd>
+              </button>
+              <button
+                type="button"
+                onClick={() => setHelpOpen(true)}
+                aria-label="Keyboard shortcuts and help"
+                aria-keyshortcuts="?"
+                title="Shortcuts & Help (?)"
+                className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-transparent text-slate-600 hover:border-slate-200 hover:bg-slate-100 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--obaf-primary)] cursor-pointer"
+              >
+                <HelpCircle className="h-4 w-4" aria-hidden="true" />
+              </button>
+              <Badge variant="pqc" className="hidden lg:inline-flex">
                 <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" /> Protected
               </Badge>
-              <Badge variant="secondary">{FRIENDLY_ROLES[role] ?? role}</Badge>
+              <Badge variant="secondary" className="hidden sm:inline-flex">{FRIENDLY_ROLES[role] ?? role}</Badge>
             </div>
           </header>
 
-          <main id="main-content" className="mx-auto w-full max-w-7xl flex-1 p-4 lg:p-6">
+          <main id="main-content" className="mx-auto w-full max-w-7xl flex-1 p-4 lg:p-6 scroll-mt-16">
             {children}
           </main>
         </div>
       </div>
+      <CommandPalette
+        enabledModules={blueprint.enabledModules}
+        role={role}
+        isPlatformAdmin={isPlatformAdmin}
+        open={paletteOpen}
+        onOpenChange={setPaletteOpen}
+        helpOpen={helpOpen}
+        onHelpOpenChange={setHelpOpen}
+      />
     </TerminologyProvider>
   );
 }

@@ -58,8 +58,13 @@ export function formatDateTime(
 }
 
 export function getIndianFinancialYear(date = new Date()): string {
-  const year = date.getUTCFullYear();
-  const month = date.getUTCMonth() + 1; // 1..12
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: DEFAULT_TIMEZONE,
+    year: "numeric",
+    month: "2-digit",
+  }).formatToParts(date);
+  const year = Number(parts.find((p) => p.type === "year")?.value ?? date.getUTCFullYear());
+  const month = Number(parts.find((p) => p.type === "month")?.value ?? date.getUTCMonth() + 1);
   if (month >= 4) {
     return `${year}-${String((year + 1) % 100).padStart(2, "0")}`;
   }
@@ -99,11 +104,11 @@ export function sanitizeCsvCell(value: string | number | null | undefined): stri
 }
 
 /**
- * Validates internal relative redirect paths (blocks protocol-relative // and backslashes).
+ * Validates internal relative redirect paths (blocks protocol-relative //, backslashes, and control chars).
  */
 export function safeRedirectPath(raw: string | null | undefined, fallback = "/dashboard"): string {
   if (!raw) return fallback;
-  if (!raw.startsWith("/") || raw.startsWith("//") || raw.includes("\\") || /[\r\n]/.test(raw)) {
+  if (!raw.startsWith("/") || raw.startsWith("//") || raw.includes("\\") || /[\x00-\x1f\x7f]/.test(raw)) {
     return fallback;
   }
   return raw;

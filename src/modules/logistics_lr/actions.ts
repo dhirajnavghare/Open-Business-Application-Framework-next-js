@@ -16,6 +16,7 @@ import {
   modLogisticsVehicles,
   tenantModules,
   tenantProfiles,
+  tenants,
 } from "@/db/schema";
 import { requireActionContext } from "@/core/security/guard";
 import { getNextDocumentNumber } from "@/core/sequences/next-number";
@@ -23,6 +24,7 @@ import { emitHook } from "@/core/hooks/registry";
 import { dispatchTenantWebhooks } from "@/core/webhooks/dispatcher";
 import { signCheckpointWithPlatform } from "@/core/crypto";
 import { appendAuditLog } from "@/core/audit/chain";
+import { isDuplicateKeyError } from "@/lib/db-errors";
 import { logger } from "@/lib/logger";
 import { addMoney, addQty, toMoneyString, toQtyString } from "@/lib/decimal";
 import { parseLogisticsConfig } from "./config";
@@ -188,32 +190,39 @@ export async function createVehicleAction(raw: unknown) {
   });
   const input = createVehicleSchema.parse(raw);
   const id = nodeCrypto.randomUUID();
-  await db.transaction(async (tx) => {
-    await tx.insert(modLogisticsVehicles).values({
-      id,
-      tenantId: ctx.tenantId,
-      regNumber: input.regNumber.toUpperCase(),
-      vehicleType: input.vehicleType,
-      capacityTon: toQtyString(input.capacityTon),
-      driverName: input.driverName || null,
-      driverPhone: input.driverPhone || null,
-      active: true,
-    });
-    await appendAuditLog(
-      {
+  try {
+    await db.transaction(async (tx) => {
+      await tx.insert(modLogisticsVehicles).values({
+        id,
         tenantId: ctx.tenantId,
-        actorUserId: ctx.userId,
-        actorRole: ctx.tenantRole,
-        action: "logistics.vehicle_created",
-        resourceType: "mod_logistics_vehicle",
-        resourceId: id,
-        ipAddress: ctx.ipAddress,
-        userAgent: ctx.userAgent,
-        payload: { regNumber: input.regNumber.toUpperCase() },
-      },
-      tx,
-    );
-  });
+        regNumber: input.regNumber.toUpperCase(),
+        vehicleType: input.vehicleType,
+        capacityTon: toQtyString(input.capacityTon),
+        driverName: input.driverName || null,
+        driverPhone: input.driverPhone || null,
+        active: true,
+      });
+      await appendAuditLog(
+        {
+          tenantId: ctx.tenantId,
+          actorUserId: ctx.userId,
+          actorRole: ctx.tenantRole,
+          action: "logistics.vehicle_created",
+          resourceType: "mod_logistics_vehicle",
+          resourceId: id,
+          ipAddress: ctx.ipAddress,
+          userAgent: ctx.userAgent,
+          payload: { regNumber: input.regNumber.toUpperCase() },
+        },
+        tx,
+      );
+    });
+  } catch (err) {
+    if (isDuplicateKeyError(err)) {
+      throw new Error(`Vehicle "${input.regNumber.toUpperCase()}" is already registered.`);
+    }
+    throw err;
+  }
   revalidatePath("/logistics");
   return { ok: true, id };
 }
@@ -297,20 +306,20 @@ export async function createManifestAction(raw: unknown) {
       createdBy: ctx.userId,
     });
 
-    for (const lr of lrs) {
-      await tx.insert(modLogisticsManifestItems).values({
+    await tx.insert(modLogisticsManifestItems).values(
+      lrs.map((lr) => ({
         id: nodeCrypto.randomUUID(),
         tenantId: ctx.tenantId,
         manifestId,
         lrId: lr.id,
         toPayExpected: lr.paymentType === "TO_PAY" ? lr.totalFreight : "0.00",
         toPayCollected: "0.00",
-      });
-      await tx
-        .update(modLogisticsLrs)
-        .set({ status: "IN_TRANSIT", updatedAt: new Date() })
-        .where(eq(modLogisticsLrs.id, lr.id));
-    }
+      })),
+    );
+    await tx
+      .update(modLogisticsLrs)
+      .set({ status: "IN_TRANSIT", updatedAt: new Date() })
+      .where(and(eq(modLogisticsLrs.tenantId, ctx.tenantId), inArray(modLogisticsLrs.id, uniqueLrIds)));
 
     await appendAuditLog(
       {
@@ -359,6 +368,7 @@ export async function reconcileManifestCashAction(manifestId: string, collectedA
       throw new Error("To-Pay cash reconciliation is disabled for this tenant.");
     }
 
+    await tx.select({ id: tenants.id }).from(tenants).where(eq(tenants.id, ctx.tenantId)).limit(1).for("update");
     const [mnf] = await tx
       .select()
       .from(modLogisticsManifests)
@@ -380,6 +390,20 @@ export async function reconcileManifestCashAction(manifestId: string, collectedA
       .update(modLogisticsManifestItems)
       .set({ reconciledAt: now })
       .where(and(eq(modLogisticsManifestItems.manifestId, mnf.id), eq(modLogisticsManifestItems.tenantId, ctx.tenantId)));
+    if (collectedStr === mnf.totalToPayExpected) {
+      const mItems = await tx
+        .select({ id: modLogisticsManifestItems.id, toPayExpected: modLogisticsManifestItems.toPayExpected })
+        .from(modLogisticsManifestItems)
+        .where(and(eq(modLogisticsManifestItems.manifestId, mnf.id), eq(modLogisticsManifestItems.tenantId, ctx.tenantId)));
+      for (const mi of mItems) {
+        if (Number(mi.toPayExpected) > 0) {
+          await tx
+            .update(modLogisticsManifestItems)
+            .set({ toPayCollected: mi.toPayExpected })
+            .where(eq(modLogisticsManifestItems.id, mi.id));
+        }
+      }
+    }
 
     await appendAuditLog(
       {
@@ -526,16 +550,15 @@ export async function verifyPodAction(raw: unknown) {
   const input = podSchema.parse(raw);
 
   const res = await db.transaction(async (tx) => {
+    await tx.select({ id: tenants.id }).from(tenants).where(eq(tenants.id, ctx.tenantId)).limit(1).for("update");
     const [modRow] = await tx
       .select({ configJson: tenantModules.configJson })
       .from(tenantModules)
       .where(and(eq(tenantModules.tenantId, ctx.tenantId), eq(tenantModules.moduleKey, "logistics_lr")))
       .limit(1);
     const logCfg = parseLogisticsConfig(modRow?.configJson);
-    if (logCfg.requirePodSignature && !input.signatureDataUrl && !input.remarks.trim()) {
-      // Allow text receiver acknowledgment only when explicitly supplied or signature attached
-      // Strictly reject empty proof when requirePodSignature is enabled
-      throw new Error("Recipient signature or delivery remark is required to verify POD.");
+    if (logCfg.requirePodSignature && !input.signatureDataUrl) {
+      throw new Error("Recipient signature data is required to verify POD.");
     }
 
     const [lr] = await tx
@@ -559,6 +582,7 @@ export async function verifyPodAction(raw: unknown) {
       receivedByPhone: input.receivedByPhone || null,
       deliveredAt: now,
       remarks: input.remarks || null,
+      signatureDataUrl: input.signatureDataUrl || null,
       verifiedAt: now,
       verifiedBy: ctx.userId,
     });
@@ -616,5 +640,74 @@ export async function verifyPodAction(raw: unknown) {
 
   revalidatePath("/logistics");
   revalidatePath("/billing");
+  return res;
+}
+
+const cancelLrSchema = z
+  .object({
+    lrId: z.string().uuid(),
+    reason: z.string().min(3).max(240).default("Cancelled by administrator"),
+  })
+  .strict();
+
+export async function cancelLrAction(raw: unknown) {
+  const ctx = await requireActionContext({
+    moduleKey: "logistics_lr",
+    permission: "delete",
+    rateLimitBucket: "logistics:cancel",
+    rateLimitMax: 30,
+  });
+  const input = cancelLrSchema.parse(raw);
+
+  const res = await db.transaction(async (tx) => {
+    await tx.select({ id: tenants.id }).from(tenants).where(eq(tenants.id, ctx.tenantId)).limit(1).for("update");
+    const [lr] = await tx
+      .select()
+      .from(modLogisticsLrs)
+      .where(and(eq(modLogisticsLrs.id, input.lrId), eq(modLogisticsLrs.tenantId, ctx.tenantId)))
+      .limit(1)
+      .for("update");
+    if (!lr) throw new Error("LR not found.");
+    if (lr.status !== "BOOKED") {
+      throw new Error(`Only BOOKED LRs can be cancelled (current status: "${lr.status}").`);
+    }
+
+    const now = new Date();
+    await tx
+      .update(modLogisticsLrs)
+      .set({ status: "CANCELLED", updatedAt: now })
+      .where(and(eq(modLogisticsLrs.id, lr.id), eq(modLogisticsLrs.tenantId, ctx.tenantId)));
+
+    if (lr.docSignatureId) {
+      await tx
+        .update(coreDocumentSignatures)
+        .set({ revokedAt: now })
+        .where(
+          and(
+            eq(coreDocumentSignatures.docId, lr.docSignatureId),
+            eq(coreDocumentSignatures.tenantId, ctx.tenantId),
+          ),
+        );
+    }
+
+    await appendAuditLog(
+      {
+        tenantId: ctx.tenantId,
+        actorUserId: ctx.userId,
+        actorRole: ctx.tenantRole,
+        action: "lr.cancelled",
+        resourceType: "mod_logistics_lr",
+        resourceId: lr.id,
+        ipAddress: ctx.ipAddress,
+        userAgent: ctx.userAgent,
+        payload: { lrNumber: lr.lrNumber, reason: input.reason, docSignatureRevoked: Boolean(lr.docSignatureId) },
+      },
+      tx,
+    );
+
+    return { ok: true, lrNumber: lr.lrNumber };
+  });
+
+  revalidatePath("/logistics");
   return res;
 }

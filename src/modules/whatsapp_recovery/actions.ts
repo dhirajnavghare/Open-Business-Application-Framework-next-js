@@ -13,6 +13,7 @@ import {
 import { requireActionContext } from "@/core/security/guard";
 import { appendAuditLog } from "@/core/audit/chain";
 import { subMoney } from "@/lib/decimal";
+import { todayIsoIst } from "@/lib/date-utils";
 import { parseRecoveryConfig } from "./config";
 import { dispatchReminderRecord } from "./service";
 
@@ -85,7 +86,12 @@ export async function queueWhatsAppReminderAction(raw: unknown) {
     throw new Error("Invoice has no remaining balance.");
   }
   const baseDate = row.dueDate ?? row.issueDate;
-  const daysOverdue = Math.floor((Date.now() - new Date(baseDate).getTime()) / 86_400_000);
+  const targetIst = todayIsoIst(new Date(baseDate));
+  const nowIst = todayIsoIst();
+  const daysOverdue = Math.round(
+    (new Date(`${nowIst}T00:00:00Z`).getTime() - new Date(`${targetIst}T00:00:00Z`).getTime()) /
+      86_400_000,
+  );
 
   const res = await dispatchReminderRecord({
     tenantId: ctx.tenantId,

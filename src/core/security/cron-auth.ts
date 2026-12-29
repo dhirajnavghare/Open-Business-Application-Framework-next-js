@@ -17,7 +17,8 @@ export async function authorizeCronRequest(
 
   const rl = await checkRateLimit({
     bucketKey: `cron:${bucket}:${ip}`,
-    limit: 30,
+    // Avoid easy shared-bucket lockout when proxy forwarding headers are disabled
+    limit: ip === "untrusted-local" ? 180 : 30,
     windowMs: 60_000,
   });
   if (!rl.allowed) {

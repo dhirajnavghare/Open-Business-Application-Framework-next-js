@@ -6,6 +6,7 @@ import { Copy, KeyRound, RefreshCw } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/card";
+import { ConfirmDialog } from "@/components/ui/ux";
 import { rotateDeviceKeyAction } from "@/modules/verticals/actions";
 
 export function DeviceKeyCard({
@@ -24,12 +25,14 @@ export function DeviceKeyCard({
   const router = useRouter();
   const [isPending, startTransition] = useTransition();
   const [revealedKey, setRevealedKey] = useState<string | null>(null);
+  const [confirmOpen, setConfirmOpen] = useState(false);
 
   const rotateKey = () => {
     startTransition(async () => {
       try {
         const res = await rotateDeviceKeyAction(moduleKey);
         setRevealedKey(res.apiKey);
+        setConfirmOpen(false);
         toast.success("New device key created. Copy it now — it is shown only once.");
         router.refresh();
       } catch (err) {
@@ -60,7 +63,13 @@ export function DeviceKeyCard({
           )}
         </div>
         {canManage && (
-          <Button type="button" size="sm" variant="outline" disabled={isPending} onClick={rotateKey}>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={isPending}
+            onClick={() => (tokenPrefix ? setConfirmOpen(true) : rotateKey())}
+          >
             <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
             {tokenPrefix ? "Rotate Device Key" : "Generate Device Key"}
           </Button>
@@ -83,6 +92,16 @@ export function DeviceKeyCard({
       <pre className="overflow-x-auto rounded-lg border border-teal-200/80 bg-white/80 p-2.5 font-mono text-[11px] text-slate-800">
         {samplePayload}
       </pre>
+      <ConfirmDialog
+        open={confirmOpen}
+        title="Rotate live device key?"
+        description="Rotating immediately invalidates the current key. Any connected PC watcher or weighbridge script must be updated with the new key."
+        confirmLabel="Rotate Key"
+        destructive
+        busy={isPending}
+        onCancel={() => setConfirmOpen(false)}
+        onConfirm={rotateKey}
+      />
     </div>
   );
 }

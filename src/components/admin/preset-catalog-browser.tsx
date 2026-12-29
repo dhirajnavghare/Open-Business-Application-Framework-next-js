@@ -50,7 +50,7 @@ export function PresetCatalogBrowser({ presets }: { presets: PresetSummaryItem[]
               type="button"
               onClick={() => setCategory(cat)}
               aria-pressed={category === cat}
-              className={`rounded-full px-3 py-1 text-xs font-medium transition-colors cursor-pointer ${
+              className={`min-h-9 sm:min-h-8 rounded-full px-3 py-1 text-xs font-medium transition-colors cursor-pointer ${
                 category === cat
                   ? "bg-teal-700 text-white"
                   : "border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"

@@ -1,4 +1,4 @@
-import { desc, eq } from "drizzle-orm";
+import { and, desc, eq, inArray } from "drizzle-orm";
 import { db } from "@/db";
 import { modEventBookingItems, modEventBookings } from "@/db/schema";
 import { hasRolePermission, requireModule } from "@/core/security/guard";
@@ -8,10 +8,24 @@ import { EventsWorkspace } from "@/modules/verticals/components/events-workspace
 export default async function EventsPage() {
   const { ctx, blueprint } = await requireModule("events_catering");
   const cfg = (blueprint.moduleConfigs.events_catering ?? {}) as Record<string, unknown>;
-  const [bookings, items] = await Promise.all([
-    db.select().from(modEventBookings).where(eq(modEventBookings.tenantId, ctx.tenantId)).orderBy(desc(modEventBookings.eventDate)),
-    db.select().from(modEventBookingItems).where(eq(modEventBookingItems.tenantId, ctx.tenantId)),
-  ]);
+  const bookings = await db
+    .select()
+    .from(modEventBookings)
+    .where(eq(modEventBookings.tenantId, ctx.tenantId))
+    .orderBy(desc(modEventBookings.eventDate))
+    .limit(100);
+  const bookingIds = bookings.map((b) => b.id);
+  const items = bookingIds.length
+    ? await db
+        .select()
+        .from(modEventBookingItems)
+        .where(
+          and(
+            eq(modEventBookingItems.tenantId, ctx.tenantId),
+            inArray(modEventBookingItems.bookingId, bookingIds),
+          ),
+        )
+    : [];
 
   const itemsByBooking = new Map<string, typeof items>();
   for (const item of items) {
