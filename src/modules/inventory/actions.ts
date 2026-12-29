@@ -91,7 +91,7 @@ const grnInwardSchema = z
       .refine(isValidIsoDate, "Expiry date is not a valid calendar date")
       .optional()
       .or(z.literal("")),
-    qty: z.coerce.number().positive().max(1_000_000),
+    qty: z.coerce.number().min(0.0001).max(1_000_000),
     unitCost: z.coerce.number().min(0).max(100_000_000).optional(),
     mrp: z.coerce.number().min(0).max(100_000_000).optional(),
     notes: z.string().max(400).optional().default(""),
@@ -107,34 +107,34 @@ export async function recordGrnInwardAction(raw: unknown) {
   const input = grnInwardSchema.parse(raw);
 
   const result = await db.transaction(async (tx) => {
-    // Verify all foreign keys belong strictly to ctx.tenantId
+    // Verify all active foreign keys belong strictly to ctx.tenantId
     const [item] = await tx
-      .select({ id: coreCatalogItems.id })
+      .select({ id: coreCatalogItems.id, active: coreCatalogItems.active })
       .from(coreCatalogItems)
       .where(and(eq(coreCatalogItems.id, input.itemId), eq(coreCatalogItems.tenantId, ctx.tenantId)))
       .limit(1);
-    if (!item) throw new Error("Catalog item not found in this tenant.");
+    if (!item || !item.active) throw new Error("Active catalog item not found in this tenant.");
 
     const [godown] = await tx
-      .select({ id: modInventoryGodowns.id })
+      .select({ id: modInventoryGodowns.id, active: modInventoryGodowns.active })
       .from(modInventoryGodowns)
       .where(and(eq(modInventoryGodowns.id, input.godownId), eq(modInventoryGodowns.tenantId, ctx.tenantId)))
       .limit(1);
-    if (!godown) throw new Error("Godown not found in this tenant.");
+    if (!godown || !godown.active) throw new Error("Active godown not found in this tenant.");
 
     if (input.partyId) {
       const [party] = await tx
-        .select({ id: coreParties.id })
+        .select({ id: coreParties.id, active: coreParties.active })
         .from(coreParties)
         .where(and(eq(coreParties.id, input.partyId), eq(coreParties.tenantId, ctx.tenantId)))
         .limit(1);
-      if (!party) throw new Error("Party not found in this tenant.");
+      if (!party || !party.active) throw new Error("Active party not found in this tenant.");
     }
 
     const grnNo = await getNextDocumentNumber(ctx.tenantId, "GRN", tx);
     const qtyStr = toQtyString(input.qty);
-    const batchNum = input.batchNumber.toUpperCase();
-    const expiryDate = input.expiryDate ? new Date(`${input.expiryDate}T00:00:00.000Z`) : null;
+    const batchNum = input.batchNumber.trim().toUpperCase();
+    const expiryDate = input.expiryDate ? new Date(`${input.expiryDate}T00:00:00+05:30`) : null;
 
     // `getNextDocumentNumber` above already holds the parent `tenants` row lock in this tx,
     // so checking then inserting avoids InnoDB `INSERT IGNORE` S->X deadlocks.
@@ -227,7 +227,7 @@ export async function recordGrnInwardAction(raw: unknown) {
 const dispatchSchema = z
   .object({
     batchId: z.string().uuid(),
-    qty: z.coerce.number().positive().max(1_000_000),
+    qty: z.coerce.number().min(0.0001).max(1_000_000),
     notes: z.string().max(400).optional().default(""),
   })
   .strict();
@@ -258,17 +258,18 @@ export async function recordOutwardDispatchAction(raw: unknown) {
       .limit(1);
     const invCfg = parseInventoryConfig(modRow?.configJson);
     if (invCfg.enforceBatchExpiry && batch.expiryDate) {
-      const expIso = new Date(batch.expiryDate).toISOString().slice(0, 10);
+      const expIso = todayIsoIst(new Date(batch.expiryDate));
       if (expIso < todayIsoIst()) {
         throw new Error(`Batch ${batch.batchNumber} has expired (${expIso}) and cannot be dispatched.`);
       }
     }
 
     const qtyStr = toQtyString(input.qty);
-    const remaining = subQty(batch.qtyAvailable, qtyStr);
-    if (compareQty(remaining, "0.0000") < 0) {
-      throw new Error(`Insufficient stock in batch ${batch.batchNumber}.`);
+    const freeQty = subQty(batch.qtyAvailable, batch.qtyReserved);
+    if (compareQty(subQty(freeQty, qtyStr), "0.0000") < 0) {
+      throw new Error(`Insufficient unreserved stock in batch ${batch.batchNumber} (free: ${freeQty}).`);
     }
+    const remaining = subQty(batch.qtyAvailable, qtyStr);
 
     await tx
       .update(modInventoryBatches)

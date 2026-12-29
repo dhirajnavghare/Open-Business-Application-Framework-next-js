@@ -61,18 +61,19 @@ export function registerInventoryHooks() {
           throw new Error(`Batch ${targetBatch.batchNumber} does not belong to "${line.description}".`);
         }
         if (cfg.enforceBatchExpiry && targetBatch.expiryDate) {
-          const expIso = new Date(targetBatch.expiryDate).toISOString().slice(0, 10);
+          const expIso = todayIsoIst(new Date(targetBatch.expiryDate));
           if (expIso < todayIst) {
             throw new Error(`Batch ${targetBatch.batchNumber} for "${line.description}" is expired (${expIso}).`);
           }
         }
 
-        const remaining = subQty(targetBatch.qtyAvailable, line.qty);
-        if (!cfg.allowNegativeStock && compareQty(remaining, "0.0000") < 0) {
+        const freeQty = subQty(targetBatch.qtyAvailable, targetBatch.qtyReserved);
+        if (!cfg.allowNegativeStock && compareQty(subQty(freeQty, line.qty), "0.0000") < 0) {
           throw new Error(
-            `Insufficient batch stock for "${line.description}" (batch ${targetBatch.batchNumber}: available ${targetBatch.qtyAvailable}, requested ${line.qty}).`,
+            `Insufficient unreserved batch stock for "${line.description}" (batch ${targetBatch.batchNumber}: free ${freeQty}, requested ${line.qty}).`,
           );
         }
+        const remaining = subQty(targetBatch.qtyAvailable, line.qty);
 
         await tx
           .update(modInventoryBatches)
@@ -126,25 +127,63 @@ export function registerInventoryHooks() {
         .for("update");
 
       if (candidateBatches.length === 0) {
-        // Only throw if the item actually tracks batches & has been stocked before or negative disallowed
         const [item] = await tx
           .select({ trackBatches: coreCatalogItems.trackBatches })
           .from(coreCatalogItems)
           .where(and(eq(coreCatalogItems.id, line.itemId), eq(coreCatalogItems.tenantId, payload.tenantId)))
           .limit(1);
-        if (item?.trackBatches && !cfg.allowNegativeStock) {
-          throw new Error(`No eligible unexpired stock batch available for "${line.description}".`);
+        if (!cfg.allowNegativeStock) {
+          if (item?.trackBatches) {
+            throw new Error(`No eligible unexpired stock batch available for "${line.description}".`);
+          }
+          continue;
         }
+        // Negative stock explicitly allowed: deduct from the most recent batch if any exists (never silently skip!)
+        const fallbackConds = [
+          eq(modInventoryBatches.tenantId, payload.tenantId),
+          eq(modInventoryBatches.itemId, line.itemId),
+        ];
+        if (line.godownId) fallbackConds.push(eq(modInventoryBatches.godownId, line.godownId));
+        const [fallbackBatch] = await tx
+          .select()
+          .from(modInventoryBatches)
+          .where(and(...fallbackConds))
+          .orderBy(desc(modInventoryBatches.createdAt))
+          .limit(1)
+          .for("update");
+        if (!fallbackBatch) continue;
+        const negBal = subQty(fallbackBatch.qtyAvailable, line.qty);
+        await tx
+          .update(modInventoryBatches)
+          .set({ qtyAvailable: negBal, updatedAt: now })
+          .where(eq(modInventoryBatches.id, fallbackBatch.id));
+        await tx.insert(modInventoryMovements).values({
+          id: nodeCrypto.randomUUID(),
+          tenantId: payload.tenantId,
+          movementType: "INVOICE_DEDUCT",
+          refNumber: payload.invoiceNumber,
+          itemId: line.itemId,
+          batchId: fallbackBatch.id,
+          godownId: fallbackBatch.godownId,
+          qtyDelta: `-${line.qty}`,
+          balanceAfter: negBal,
+          refModule: "billing",
+          refId: payload.invoiceId,
+          notes: `Negative-stock shortfall deduction on ${payload.invoiceNumber}`,
+          createdBy: payload.actorUserId,
+        });
         continue;
       }
 
       let remainingToDeduct = line.qty;
       for (const batch of candidateBatches) {
         if (compareQty(remainingToDeduct, "0.0000") <= 0) break;
+        const freeInBatch = subQty(batch.qtyAvailable, batch.qtyReserved);
+        if (compareQty(freeInBatch, "0.0000") <= 0) continue;
         const deduct =
-          compareQty(batch.qtyAvailable, remainingToDeduct) >= 0
+          compareQty(freeInBatch, remainingToDeduct) >= 0
             ? remainingToDeduct
-            : batch.qtyAvailable;
+            : freeInBatch;
         const newBal = subQty(batch.qtyAvailable, deduct);
         remainingToDeduct = subQty(remainingToDeduct, deduct);
 
@@ -275,14 +314,16 @@ export async function getInventoryWorkspaceData(tenantId: string, conn: DbOrTx =
   const items = await conn
     .select({ id: coreCatalogItems.id, name: coreCatalogItems.name, sku: coreCatalogItems.sku })
     .from(coreCatalogItems)
-    .where(eq(coreCatalogItems.tenantId, tenantId))
-    .orderBy(coreCatalogItems.name);
+    .where(and(eq(coreCatalogItems.tenantId, tenantId), eq(coreCatalogItems.active, true)))
+    .orderBy(coreCatalogItems.name)
+    .limit(500);
 
   const parties = await conn
     .select({ id: coreParties.id, name: coreParties.name })
     .from(coreParties)
-    .where(eq(coreParties.tenantId, tenantId))
-    .orderBy(coreParties.name);
+    .where(and(eq(coreParties.tenantId, tenantId), eq(coreParties.active, true)))
+    .orderBy(coreParties.name)
+    .limit(500);
 
   return { godowns, batches, movements, hamaliLogs, items, parties };
 }

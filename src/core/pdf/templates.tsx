@@ -1,7 +1,7 @@
 /* eslint-disable jsx-a11y/alt-text */
 import path from "node:path";
 import React from "react";
-import { Document, Font, Image, Page, StyleSheet, Text, View, renderToBuffer } from "@react-pdf/renderer";
+import { Document, Font, Image, Page, StyleSheet, Text, View, renderToBuffer, type TextProps } from "@react-pdf/renderer";
 import QRCode from "qrcode";
 import { compareMoney, subMoney } from "@/lib/decimal";
 
@@ -245,6 +245,44 @@ async function makeQr(data: string): Promise<string> {
   return QRCode.toDataURL(data, { margin: 1, width: 180 });
 }
 
+const DEVA_RUN_RE = /([\u0900-\u097F\u200C\u200D]+)/g;
+
+/**
+ * Splits mixed Latin + Devanagari strings into font-matched Text runs so
+ * NotoSans (Latin/symbols/bullets) and NotoDevanagari (Devanagari script)
+ * never render missing-glyph tofu boxes inside @react-pdf/renderer.
+ */
+function BiText({
+  children,
+  style,
+}: {
+  children: React.ReactNode;
+  style?: TextProps["style"];
+}) {
+  const flat = React.Children.toArray(children)
+    .map((c) => (typeof c === "string" || typeof c === "number" ? String(c) : ""))
+    .join("");
+  if (!/[\u0900-\u097F]/.test(flat)) {
+    return <Text style={style}>{children}</Text>;
+  }
+  const parts = flat.split(DEVA_RUN_RE).filter((p) => p.length > 0);
+  return (
+    <Text style={style}>
+      {parts.map((part, idx) =>
+        /[\u0900-\u097F]/.test(part) ? (
+          <Text key={idx} style={{ fontFamily: "NotoDevanagari" }}>
+            {part}
+          </Text>
+        ) : (
+          <Text key={idx} style={{ fontFamily: "NotoSans" }}>
+            {part}
+          </Text>
+        ),
+      )}
+    </Text>
+  );
+}
+
 function getInvoiceDocTitle(invoiceType: string, taxMode: string): string {
   if (invoiceType === "PATTI") return "MANDI PATTI / SALE BILL";
   if (invoiceType === "FREIGHT_INVOICE") return "FREIGHT INVOICE";
@@ -274,7 +312,18 @@ export async function renderInvoicePdfBuffer(data: PdfInvoiceData): Promise<Buff
   const docTitle = getInvoiceDocTitle(data.invoiceType, data.taxMode);
 
   if (data.template === "thermal_80mm") {
-    const estimatedHeight = Math.max(380, 290 + data.lines.length * 24);
+    const extraLineUnits = data.lines.reduce(
+      (acc, l) => acc + Math.max(1, Math.ceil(l.description.length / 22)),
+      0,
+    );
+    const hasTaxRows =
+      compareMoney(data.cgstTotal, "0.00") > 0 ||
+      compareMoney(data.sgstTotal, "0.00") > 0 ||
+      compareMoney(data.igstTotal, "0.00") > 0;
+    const estimatedHeight = Math.max(
+      430,
+      340 + extraLineUnits * 18 + (hasTaxRows ? 48 : 0) + (data.notes ? 28 : 0),
+    );
     const doc = (
       <Document>
         <Page size={{ width: 226.77, height: estimatedHeight }} style={styles.pageThermal}>
@@ -283,29 +332,58 @@ export async function renderInvoicePdfBuffer(data: PdfInvoiceData): Promise<Buff
               CANCELLED — VOID
             </Text>
           )}
-          <Text style={{ fontWeight: "bold", fontSize: 10, textAlign: "center" }}>
+          <BiText style={{ fontWeight: "bold", fontSize: 10, textAlign: "center" }}>
             {data.tenantLegalName}
-          </Text>
-          <Text style={{ textAlign: "center", marginTop: 1 }}>{data.tenantAddress}</Text>
+          </BiText>
+          <BiText style={{ textAlign: "center", marginTop: 1 }}>{data.tenantAddress}</BiText>
           {data.tenantGstin && <Text style={{ textAlign: "center" }}>GSTIN: {data.tenantGstin}</Text>}
           <Text style={{ textAlign: "center", fontWeight: "bold", marginTop: 3 }}>{docTitle}</Text>
           <Text style={{ marginTop: 6, borderTopWidth: 0.5, borderColor: "#000", paddingTop: 4 }}>
             No: {data.invoiceNumber}
           </Text>
           <Text>Date: {data.issueDate}</Text>
-          <Text>Party: {data.partyName}</Text>
+          <BiText>{`Party: ${data.partyName}`}</BiText>
+          {data.partyPhone && <Text>Ph: {data.partyPhone}</Text>}
           <View style={{ marginTop: 6, borderTopWidth: 0.5, borderBottomWidth: 0.5, borderColor: "#000", paddingVertical: 3 }}>
             {data.lines.map((l, idx) => (
-              <View key={idx} style={{ flexDirection: "row", justifyContent: "space-between", marginBottom: 2 }}>
-                <Text style={{ width: "60%" }}>{l.description} ({l.qty} {l.unit})</Text>
+              <View key={idx} wrap={false} style={{ flexDirection: "row", justifyContent: "space-between", marginBottom: 2 }}>
+                <BiText style={{ width: "60%" }}>{`${l.description} (${l.qty} ${l.unit})`}</BiText>
                 <Text style={{ width: "38%", textAlign: "right" }}>Rs. {l.lineTotal}</Text>
               </View>
             ))}
           </View>
-          <View style={{ marginTop: 4, flexDirection: "row", justifyContent: "space-between", fontWeight: "bold", fontSize: 9 }}>
+          <View style={{ marginTop: 4, flexDirection: "row", justifyContent: "space-between" }}>
+            <Text>Subtotal</Text>
+            <Text>Rs. {data.subtotal}</Text>
+          </View>
+          {compareMoney(data.cgstTotal, "0.00") > 0 && (
+            <View style={{ flexDirection: "row", justifyContent: "space-between" }}>
+              <Text>CGST</Text>
+              <Text>Rs. {data.cgstTotal}</Text>
+            </View>
+          )}
+          {compareMoney(data.sgstTotal, "0.00") > 0 && (
+            <View style={{ flexDirection: "row", justifyContent: "space-between" }}>
+              <Text>SGST</Text>
+              <Text>Rs. {data.sgstTotal}</Text>
+            </View>
+          )}
+          {compareMoney(data.igstTotal, "0.00") > 0 && (
+            <View style={{ flexDirection: "row", justifyContent: "space-between" }}>
+              <Text>IGST</Text>
+              <Text>Rs. {data.igstTotal}</Text>
+            </View>
+          )}
+          <View style={{ marginTop: 3, flexDirection: "row", justifyContent: "space-between", fontWeight: "bold", fontSize: 9, borderTopWidth: 0.5, borderColor: "#000", paddingTop: 2 }}>
             <Text>TOTAL</Text>
             <Text>Rs. {data.grandTotal}</Text>
           </View>
+          {compareMoney(balanceDue, "0.00") > 0 && !isCancelled && (
+            <View style={{ flexDirection: "row", justifyContent: "space-between", fontSize: 7.5 }}>
+              <Text>Balance Due</Text>
+              <Text>Rs. {balanceDue}</Text>
+            </View>
+          )}
           <View style={{ alignItems: "center", marginTop: 8 }}>
             {isCancelled ? (
               <Text style={{ fontSize: 7, fontWeight: "bold", color: "#991b1b" }}>
@@ -336,53 +414,53 @@ export async function renderInvoicePdfBuffer(data: PdfInvoiceData): Promise<Buff
             <Text style={styles.cancelledBanner}>CANCELLED — VOID / DO NOT PAY</Text>
           )}
           <View style={styles.headerRow}>
-            <View>
-              <Text style={styles.title}>{data.tenantLegalName}</Text>
-              <Text style={[styles.deva, { fontSize: 9, color: "#0f766e", marginTop: 2 }]}>
+            <View style={{ width: "62%", paddingRight: 8 }}>
+              <BiText style={styles.title}>{data.tenantLegalName}</BiText>
+              <BiText style={{ fontSize: 9, color: "#0f766e", marginTop: 2 }}>
                 विक्री पट्टी / हिशोब पत्रक (Bilingual Mandi Patti)
-              </Text>
-              <Text style={styles.subtitle}>{data.tenantAddress}</Text>
+              </BiText>
+              <BiText style={styles.subtitle}>{data.tenantAddress}</BiText>
             </View>
-            <View style={{ alignItems: "flex-end" }}>
+            <View style={{ width: "38%", alignItems: "flex-end" }}>
               <Text style={{ fontWeight: "bold" }}>{data.invoiceNumber}</Text>
-              <Text style={styles.subtitle}>दिनांक / Date: {data.issueDate}</Text>
+              <BiText style={styles.subtitle}>{`दिनांक / Date: ${data.issueDate}`}</BiText>
             </View>
           </View>
 
           <View style={styles.metaBox}>
-            <View>
-              <Text style={styles.deva}>शेतकरी / व्यापारी (Party): {data.partyName}</Text>
+            <View style={{ width: "70%", paddingRight: 6 }}>
+              <BiText>{`शेतकरी / व्यापारी (Party): ${data.partyName}`}</BiText>
               <Text style={styles.subtitle}>{data.partyPhone ?? ""}</Text>
             </View>
-            <Text style={styles.subtitle}>Mode: {data.taxMode}</Text>
+            <Text style={[styles.subtitle, { width: "28%", textAlign: "right" }]}>Mode: {data.taxMode}</Text>
           </View>
 
           {data.mandi ? (
             <View style={{ borderWidth: 0.75, borderColor: "#cbd5e1", padding: 8, marginBottom: 8 }}>
-              <Text style={styles.deva}>माल / Commodity: {data.mandi.commodity}</Text>
-              <Text style={styles.deva}>पोती / Bags: {data.mandi.bagsCount} | Gross: {data.mandi.grossWeightKg} kg | Tare: {data.mandi.tareWeightKg} kg</Text>
+              <BiText>{`माल / Commodity: ${data.mandi.commodity}`}</BiText>
+              <BiText>{`पोती / Bags: ${data.mandi.bagsCount} | Gross: ${data.mandi.grossWeightKg} kg | Tare: ${data.mandi.tareWeightKg} kg`}</BiText>
               <Text style={{ fontWeight: "bold", marginTop: 2 }}>
                 Net Weight: {data.mandi.netWeightKg} kg | Rate/Qtl: Rs. {data.mandi.ratePerQuintal}
               </Text>
               <Text style={{ marginTop: 4 }}>Gross Value: Rs. {data.mandi.grossValue}</Text>
-              <Text style={styles.deva}>वजा हमाली (Less Hamali): Rs. {data.mandi.hamaliCharge}</Text>
-              <Text style={styles.deva}>वजा तुलाई (Less Tulai): Rs. {data.mandi.tulaiCharge}</Text>
-              <Text style={styles.deva}>वजा कमिशन (Commission {data.mandi.commissionPct}%): Rs. {data.mandi.commissionAmount}</Text>
-              <Text style={[styles.deva, { fontSize: 10, marginTop: 4 }]}>
-                निव्वळ देय / Net Payable: Rs. {data.mandi.netPayable}
-              </Text>
+              <BiText>{`वजा हमाली (Less Hamali): Rs. ${data.mandi.hamaliCharge}`}</BiText>
+              <BiText>{`वजा तुलाई (Less Tulai): Rs. ${data.mandi.tulaiCharge}`}</BiText>
+              <BiText>{`वजा कमिशन (Commission ${data.mandi.commissionPct}%): Rs. ${data.mandi.commissionAmount}`}</BiText>
+              <BiText style={{ fontSize: 10, marginTop: 4 }}>
+                {`निव्वळ देय / Net Payable: Rs. ${data.mandi.netPayable}`}
+              </BiText>
             </View>
           ) : (
             <View>
               <View style={styles.tableHeader}>
-                <Text style={[styles.deva, { width: "45%" }]}>तपशील / Item</Text>
+                <BiText style={{ width: "45%" }}>तपशील / Item</BiText>
                 <Text style={{ width: "15%", textAlign: "right" }}>Qty</Text>
                 <Text style={{ width: "20%", textAlign: "right" }}>Rate</Text>
                 <Text style={{ width: "20%", textAlign: "right" }}>Amount</Text>
               </View>
               {data.lines.map((l, i) => (
-                <View key={i} style={styles.tableRow}>
-                  <Text style={[styles.deva, { width: "45%" }]}>{l.description}</Text>
+                <View key={i} wrap={false} style={styles.tableRow}>
+                  <BiText style={{ width: "45%" }}>{l.description}</BiText>
                   <Text style={{ width: "15%", textAlign: "right" }}>{l.qty}</Text>
                   <Text style={{ width: "20%", textAlign: "right" }}>{l.rate}</Text>
                   <Text style={{ width: "20%", textAlign: "right" }}>{l.lineTotal}</Text>
@@ -390,7 +468,7 @@ export async function renderInvoicePdfBuffer(data: PdfInvoiceData): Promise<Buff
               ))}
               <View style={styles.totalsBox}>
                 <View style={styles.grandTotalRow}>
-                  <Text style={styles.deva}>एकूण / Total</Text>
+                  <BiText>एकूण / Total</BiText>
                   <Text>Rs. {data.grandTotal}</Text>
                 </View>
               </View>
@@ -441,13 +519,13 @@ export async function renderInvoicePdfBuffer(data: PdfInvoiceData): Promise<Buff
           <Text style={styles.cancelledBanner}>CANCELLED — VOID / DO NOT PAY</Text>
         )}
         <View style={styles.headerRow}>
-          <View>
-            <Text style={styles.title}>{data.tenantLegalName}</Text>
-            <Text style={styles.subtitle}>{data.tenantAddress}</Text>
+          <View style={{ width: "62%", paddingRight: 10 }}>
+            <BiText style={styles.title}>{data.tenantLegalName}</BiText>
+            <BiText style={styles.subtitle}>{data.tenantAddress}</BiText>
             {data.tenantGstin && <Text style={styles.subtitle}>GSTIN: {data.tenantGstin}</Text>}
             {data.tenantPhone && <Text style={styles.subtitle}>Ph: {data.tenantPhone}</Text>}
           </View>
-          <View style={{ alignItems: "flex-end" }}>
+          <View style={{ width: "38%", alignItems: "flex-end" }}>
             <Text style={{ fontSize: 11, fontWeight: "bold" }}>{docTitle}</Text>
             <Text style={{ fontSize: 10, fontWeight: "bold", marginTop: 3 }}>
               {data.invoiceNumber}
@@ -458,13 +536,14 @@ export async function renderInvoicePdfBuffer(data: PdfInvoiceData): Promise<Buff
         </View>
 
         <View style={styles.metaBox}>
-          <View style={{ width: "60%" }}>
+          <View style={{ width: "60%", paddingRight: 8 }}>
             <Text style={{ fontSize: 7.5, fontWeight: "bold", color: "#64748b" }}>BILL TO</Text>
-            <Text style={{ fontSize: 10, fontWeight: "bold", marginTop: 2 }}>{data.partyName}</Text>
-            <Text style={styles.subtitle}>{data.partyAddress}</Text>
+            <BiText style={{ fontSize: 10, fontWeight: "bold", marginTop: 2 }}>{data.partyName}</BiText>
+            <BiText style={styles.subtitle}>{data.partyAddress}</BiText>
             {data.partyGstin && <Text style={styles.subtitle}>GSTIN: {data.partyGstin}</Text>}
+            {data.partyPhone && <Text style={styles.subtitle}>Ph: {data.partyPhone}</Text>}
           </View>
-          <View style={{ width: "36%", alignItems: "flex-end" }}>
+          <View style={{ width: "38%", alignItems: "flex-end" }}>
             <Text style={{ fontSize: 7.5, fontWeight: "bold", color: "#64748b" }}>STATUS</Text>
             <Text style={{ fontSize: 9, fontWeight: "bold", marginTop: 2, color: isCancelled ? "#991b1b" : "#0f172a" }}>
               {isCancelled ? "CANCELLED" : data.status ?? `Paid: Rs. ${data.paidAmount}`}
@@ -504,8 +583,8 @@ export async function renderInvoicePdfBuffer(data: PdfInvoiceData): Promise<Buff
               <Text style={{ width: "20%", textAlign: "right" }}>Line Total (Rs.)</Text>
             </View>
             {data.lines.map((l, idx) => (
-              <View key={idx} style={styles.tableRow}>
-                <Text style={{ width: "36%" }}>{l.description}</Text>
+              <View key={idx} wrap={false} style={styles.tableRow}>
+                <BiText style={{ width: "36%" }}>{l.description}</BiText>
                 <Text style={{ width: "10%" }}>{l.hsnSac ?? "—"}</Text>
                 <Text style={{ width: "10%", textAlign: "right" }}>{l.qty} {l.unit}</Text>
                 <Text style={{ width: "14%", textAlign: "right" }}>{l.rate}</Text>
@@ -555,12 +634,18 @@ export async function renderInvoicePdfBuffer(data: PdfInvoiceData): Promise<Buff
             <Text>Grand Total</Text>
             <Text>Rs. {data.grandTotal}</Text>
           </View>
+          {!isCancelled && (
+            <View style={[styles.totalRow, { marginTop: 3 }]}>
+              <Text>Balance Due</Text>
+              <Text>Rs. {compareMoney(balanceDue, "0.00") > 0 ? balanceDue : "0.00"}</Text>
+            </View>
+          )}
         </View>
 
         {data.notes && (
           <View style={{ marginTop: 10 }}>
             <Text style={{ fontSize: 7.5, fontWeight: "bold", color: "#64748b" }}>NOTES</Text>
-            <Text style={{ fontSize: 8, color: "#334155", marginTop: 2 }}>{data.notes}</Text>
+            <BiText style={{ fontSize: 8, color: "#334155", marginTop: 2 }}>{data.notes}</BiText>
           </View>
         )}
 
@@ -634,12 +719,12 @@ export async function renderLr3CopyPdfBuffer(data: PdfLrData): Promise<Buffer> {
             <Text style={styles.cancelledBanner}>CANCELLED — CONSIGNMENT VOID</Text>
           )}
           <View style={styles.headerRow}>
-            <View>
-              <Text style={styles.title}>{data.tenantName}</Text>
-              <Text style={styles.subtitle}>{data.tenantAddress}</Text>
+            <View style={{ width: "58%", paddingRight: 10 }}>
+              <BiText style={styles.title}>{data.tenantName}</BiText>
+              <BiText style={styles.subtitle}>{data.tenantAddress}</BiText>
               {data.tenantPhone && <Text style={styles.subtitle}>Ph: {data.tenantPhone}</Text>}
             </View>
-            <View style={{ alignItems: "flex-end", gap: 3 }}>
+            <View style={{ width: "42%", alignItems: "flex-end", gap: 3 }}>
               <Text style={[styles.lrCopyBadge, isCancelled ? { backgroundColor: "#991b1b" } : {}]}>{copyLabel}</Text>
               <Text style={{ fontSize: 11, fontWeight: "bold" }}>LR / BILTY: {data.lrNumber}</Text>
               <Text style={styles.subtitle}>Date: {data.lrDate} • {data.paymentType}</Text>
@@ -649,13 +734,13 @@ export async function renderLr3CopyPdfBuffer(data: PdfLrData): Promise<Buffer> {
           <View style={styles.metaBox}>
             <View style={{ width: "48%" }}>
               <Text style={{ fontSize: 7.5, fontWeight: "bold", color: "#64748b" }}>CONSIGNOR (FROM)</Text>
-              <Text style={{ fontSize: 10, fontWeight: "bold", marginTop: 2 }}>{data.consignorName}</Text>
-              <Text style={styles.subtitle}>Origin: {data.originCity}</Text>
+              <BiText style={{ fontSize: 10, fontWeight: "bold", marginTop: 2 }}>{data.consignorName}</BiText>
+              <BiText style={styles.subtitle}>{`Origin: ${data.originCity}`}</BiText>
             </View>
             <View style={{ width: "48%" }}>
               <Text style={{ fontSize: 7.5, fontWeight: "bold", color: "#64748b" }}>CONSIGNEE (TO)</Text>
-              <Text style={{ fontSize: 10, fontWeight: "bold", marginTop: 2 }}>{data.consigneeName}</Text>
-              <Text style={styles.subtitle}>Destination: {data.destinationCity}</Text>
+              <BiText style={{ fontSize: 10, fontWeight: "bold", marginTop: 2 }}>{data.consigneeName}</BiText>
+              <BiText style={styles.subtitle}>{`Destination: ${data.destinationCity}`}</BiText>
             </View>
           </View>
 
@@ -665,8 +750,8 @@ export async function renderLr3CopyPdfBuffer(data: PdfLrData): Promise<Buffer> {
             <Text style={{ width: "22%", textAlign: "right" }}>Actual Wt (kg)</Text>
             <Text style={{ width: "23%", textAlign: "right" }}>Charged Wt (kg)</Text>
           </View>
-          <View style={styles.tableRow}>
-            <Text style={{ width: "40%" }}>{data.descriptionOfGoods}</Text>
+          <View wrap={false} style={styles.tableRow}>
+            <BiText style={{ width: "40%" }}>{data.descriptionOfGoods}</BiText>
             <Text style={{ width: "15%", textAlign: "right" }}>{data.packagesCount}</Text>
             <Text style={{ width: "22%", textAlign: "right" }}>{data.actualWeightKg}</Text>
             <Text style={{ width: "23%", textAlign: "right" }}>{data.chargedWeightKg}</Text>

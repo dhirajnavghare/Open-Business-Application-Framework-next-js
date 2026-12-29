@@ -46,7 +46,7 @@ export const INDUSTRY_PRESETS: IndustryPresetDefinition[] = [
     defaultLandingPath: "/billing",
     taxMode: "GST",
     primaryColor: "#0f766e",
-    accentColor: "#0284c7",
+    accentColor: "#0369a1",
   },
 
   // ---------- 1. Logistics, Freight & Warehousing ----------
@@ -65,7 +65,7 @@ export const INDUSTRY_PRESETS: IndustryPresetDefinition[] = [
     defaultPrintTemplate: "thermal_80mm",
     defaultLandingPath: "/logistics",
     taxMode: "GST",
-    primaryColor: "#0284c7",
+    primaryColor: "#0369a1",
     accentColor: "#f59e0b",
   },
   {
@@ -309,7 +309,7 @@ export const INDUSTRY_PRESETS: IndustryPresetDefinition[] = [
     defaultLandingPath: "/billing",
     taxMode: "GST",
     primaryColor: "#0f766e",
-    accentColor: "#0284c7",
+    accentColor: "#0369a1",
   },
   {
     key: "clinic_opd",
@@ -552,7 +552,7 @@ export const INDUSTRY_PRESETS: IndustryPresetDefinition[] = [
     defaultPrintTemplate: "thermal_80mm",
     defaultLandingPath: "/jars",
     taxMode: "NON_GST",
-    primaryColor: "#0284c7",
+    primaryColor: "#0369a1",
     accentColor: "#0f766e",
   },
 
@@ -603,7 +603,7 @@ export const INDUSTRY_PRESETS: IndustryPresetDefinition[] = [
     defaultLandingPath: "/billing",
     taxMode: "NON_GST",
     primaryColor: "#0891b2",
-    accentColor: "#6366f1",
+    accentColor: "#4f46e5",
   },
   {
     key: "repair_shop",
@@ -636,7 +636,7 @@ export const INDUSTRY_PRESETS: IndustryPresetDefinition[] = [
     defaultLandingPath: "/solar",
     taxMode: "GST",
     primaryColor: "#ea580c",
-    accentColor: "#0284c7",
+    accentColor: "#0369a1",
   },
   {
     key: "solar_epc_om",
@@ -654,7 +654,7 @@ export const INDUSTRY_PRESETS: IndustryPresetDefinition[] = [
     defaultLandingPath: "/billing",
     taxMode: "GST",
     primaryColor: "#ea580c",
-    accentColor: "#0284c7",
+    accentColor: "#0369a1",
   },
 
   // ---------- 6. Manufacturing & Agro-Processing ----------

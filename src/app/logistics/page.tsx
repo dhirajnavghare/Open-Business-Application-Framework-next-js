@@ -19,6 +19,8 @@ export default async function LogisticsPage({
   return (
     <LogisticsWorkspace
       initialTab={initialTab}
+      tenantId={ctx.tenantId}
+      userId={ctx.userId}
       lrs={data.lrs}
       parties={data.parties}
       vehicles={data.vehicles}

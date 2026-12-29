@@ -111,8 +111,13 @@ export function WorkspaceShell({
     try {
       await signOut();
       if (typeof caches !== "undefined") {
+        // Clear runtime caches without wiping Serwist's static precached /offline fallback assets
         const names = await caches.keys();
-        await Promise.all(names.map((n) => caches.delete(n)));
+        await Promise.all(
+          names
+            .filter((n) => !n.includes("serwist-precache"))
+            .map((n) => caches.delete(n)),
+        );
       }
       await clearOfflineExpensesDb().catch(() => {});
       router.push("/login");
@@ -148,7 +153,7 @@ export function WorkspaceShell({
             type="button"
             onClick={() => setMobileOpen(false)}
             aria-label="Close navigation menu"
-            className="rounded-md p-1 text-slate-400 hover:bg-white/10 hover:text-white lg:hidden"
+            className="flex h-11 w-11 items-center justify-center rounded-md text-slate-400 hover:bg-white/10 hover:text-white lg:hidden"
           >
             <X className="h-5 w-5" />
           </button>
@@ -286,6 +291,9 @@ export function WorkspaceShell({
             "--obaf-primary": primaryBg,
             "--obaf-primary-foreground": primaryFg,
             "--obaf-accent": blueprint.profile.accentColor || "#d97706",
+            "--obaf-accent-foreground": getContrastForeground(
+              blueprint.profile.accentColor || "#d97706",
+            ),
           } as React.CSSProperties
         }
       >
@@ -313,7 +321,7 @@ export function WorkspaceShell({
             <div className="flex min-w-0 items-center gap-3">
               <button
                 type="button"
-                className="shrink-0 rounded-md p-1.5 text-slate-600 hover:bg-slate-100 lg:hidden"
+                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-md text-slate-600 hover:bg-slate-100 lg:hidden"
                 onClick={() => setMobileOpen(true)}
                 aria-label="Open menu"
                 aria-expanded={mobileOpen}
@@ -337,9 +345,9 @@ export function WorkspaceShell({
                 onClick={() => setPaletteOpen(true)}
                 aria-label="Quick search and commands"
                 aria-keyshortcuts="Meta+k Control+k"
-                className="inline-flex min-h-9 items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-2.5 text-xs font-medium text-slate-600 transition hover:border-slate-300 hover:bg-slate-100 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--obaf-primary)] cursor-pointer"
+                className="inline-flex min-h-11 items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 text-xs font-medium text-slate-600 transition hover:border-slate-300 hover:bg-slate-100 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--obaf-primary)] sm:min-h-9 sm:px-2.5 cursor-pointer"
               >
-                <Search className="h-3.5 w-3.5" aria-hidden="true" />
+                <Search className="h-4 w-4 sm:h-3.5 sm:w-3.5" aria-hidden="true" />
                 <span className="hidden md:inline">Quick Jump…</span>
                 <kbd className="hidden rounded border border-slate-300 bg-white px-1 font-mono text-[10px] text-slate-500 md:inline">
                   ⌘K
@@ -351,7 +359,7 @@ export function WorkspaceShell({
                 aria-label="Keyboard shortcuts and help"
                 aria-keyshortcuts="?"
                 title="Shortcuts & Help (?)"
-                className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-transparent text-slate-600 hover:border-slate-200 hover:bg-slate-100 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--obaf-primary)] cursor-pointer"
+                className="inline-flex h-11 w-11 items-center justify-center rounded-lg border border-transparent text-slate-600 hover:border-slate-200 hover:bg-slate-100 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--obaf-primary)] sm:h-9 sm:w-9 cursor-pointer"
               >
                 <HelpCircle className="h-4 w-4" aria-hidden="true" />
               </button>

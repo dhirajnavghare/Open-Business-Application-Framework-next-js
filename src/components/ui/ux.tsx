@@ -22,6 +22,15 @@ const FOCUSABLE_SELECTOR = [
  * - Closes on Escape (when enabled)
  * - Locks body scroll and restores focus to the triggering element on close
  */
+// Module-level trap stack ensures nested dialogs (e.g. ConfirmDialog inside modal) only trap/close the topmost layer
+const activeTrapStack: symbol[] = [];
+let savedBodyOverflow: string | null = null;
+
+function isElementVisible(el: HTMLElement): boolean {
+  if (el.getClientRects().length === 0) return false;
+  return window.getComputedStyle(el).visibility !== "hidden";
+}
+
 export function useFocusTrap(
   open: boolean,
   containerRef: React.RefObject<HTMLElement | null>,
@@ -38,20 +47,25 @@ export function useFocusTrap(
 
   useEffect(() => {
     if (!open) return;
+    const trapId = Symbol("obaf-focus-trap");
     const prevFocused =
       document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
+    if (activeTrapStack.length === 0) {
+      savedBodyOverflow = document.body.style.overflow;
+      document.body.style.overflow = "hidden";
+    }
+    activeTrapStack.push(trapId);
 
     const getFocusable = () => {
       const root = containerRef.current;
       if (!root) return [];
       return Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
-        (el) => el.offsetParent !== null || el === document.activeElement,
+        (el) => isElementVisible(el) || el === document.activeElement,
       );
     };
 
     const rafId = window.requestAnimationFrame(() => {
+      if (activeTrapStack[activeTrapStack.length - 1] !== trapId) return;
       if (initialFocusRef?.current) {
         initialFocusRef.current.focus();
       } else {
@@ -61,6 +75,7 @@ export function useFocusTrap(
     });
 
     const onKeyDown = (e: KeyboardEvent) => {
+      if (activeTrapStack[activeTrapStack.length - 1] !== trapId) return;
       if (e.key === "Escape") {
         if (allowCloseRef.current && onCloseRef.current) {
           e.preventDefault();
@@ -91,9 +106,16 @@ export function useFocusTrap(
     window.addEventListener("keydown", onKeyDown);
     return () => {
       window.cancelAnimationFrame(rafId);
-      document.body.style.overflow = prevOverflow;
       window.removeEventListener("keydown", onKeyDown);
-      prevFocused?.focus();
+      const idx = activeTrapStack.lastIndexOf(trapId);
+      if (idx !== -1) activeTrapStack.splice(idx, 1);
+      if (activeTrapStack.length === 0) {
+        document.body.style.overflow = savedBodyOverflow ?? "";
+        savedBodyOverflow = null;
+      }
+      if (prevFocused?.isConnected) {
+        prevFocused.focus();
+      }
     };
   }, [open, containerRef, initialFocusRef]);
 }
@@ -254,7 +276,7 @@ export function SearchInput({
           type="button"
           onClick={() => onChange("")}
           aria-label="Clear search"
-          className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-1 text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+          className="absolute right-1 top-1/2 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-md text-slate-500 hover:bg-slate-100 hover:text-slate-900"
         >
           <X className="h-4 w-4" />
         </button>
@@ -302,6 +324,7 @@ export function InlineHint({
  */
 export function HelpTip({ label, text }: { label: string; text: string }) {
   const [open, setOpen] = useState(false);
+  const tipId = useId();
   return (
     <span className="relative inline-flex items-center">
       <button
@@ -313,12 +336,14 @@ export function HelpTip({ label, text }: { label: string; text: string }) {
         }}
         aria-label={`Explain ${label}`}
         aria-expanded={open}
-        className="inline-flex h-5 w-5 items-center justify-center rounded-full text-slate-500 hover:bg-slate-200 hover:text-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--obaf-primary)]"
+        aria-describedby={open ? tipId : undefined}
+        className="inline-flex h-7 w-7 items-center justify-center rounded-full text-slate-500 hover:bg-slate-200 hover:text-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--obaf-primary)]"
       >
-        <HelpCircle className="h-3.5 w-3.5" />
+        <HelpCircle className="h-4 w-4" aria-hidden="true" />
       </button>
       {open && (
         <span
+          id={tipId}
           role="tooltip"
           className="fixed bottom-4 left-4 right-4 z-50 rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs font-normal leading-relaxed text-white shadow-lg sm:absolute sm:bottom-full sm:left-1/2 sm:right-auto sm:mb-2 sm:w-56 sm:-translate-x-1/2"
         >
@@ -330,7 +355,7 @@ export function HelpTip({ label, text }: { label: string; text: string }) {
 }
 
 /**
- * Mobile-scrollable accessible horizontal tab strip.
+ * Mobile-scrollable accessible horizontal tab strip (roving tabindex + arrow/Home/End focus move).
  */
 export function TabBar<T extends string>({
   tabs,
@@ -348,35 +373,51 @@ export function TabBar<T extends string>({
   onChange: (key: T) => void;
   ariaLabel: string;
 }) {
+  const btnRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const focusAndChange = (nextIdx: number) => {
+    const nextTab = tabs[nextIdx];
+    if (!nextTab) return;
+    onChange(nextTab.key);
+    btnRefs.current[nextIdx]?.focus();
+  };
+
   return (
     <div
       role="tablist"
       aria-label={ariaLabel}
       className="flex gap-1.5 overflow-x-auto pb-1 [scrollbar-width:thin]"
     >
-      {tabs.map((tab) => {
+      {tabs.map((tab, idx) => {
         const Icon = tab.icon;
         const selected = tab.key === active;
         return (
           <button
             key={tab.key}
+            ref={(el) => {
+              btnRefs.current[idx] = el;
+            }}
             type="button"
             role="tab"
             aria-selected={selected}
             tabIndex={selected ? 0 : -1}
             onClick={() => onChange(tab.key)}
             onKeyDown={(e) => {
-              const idx = tabs.findIndex((t) => t.key === tab.key);
               if (e.key === "ArrowRight") {
                 e.preventDefault();
-                onChange(tabs[(idx + 1) % tabs.length]!.key);
+                focusAndChange((idx + 1) % tabs.length);
               } else if (e.key === "ArrowLeft") {
                 e.preventDefault();
-                onChange(tabs[(idx - 1 + tabs.length) % tabs.length]!.key);
+                focusAndChange((idx - 1 + tabs.length) % tabs.length);
+              } else if (e.key === "Home") {
+                e.preventDefault();
+                focusAndChange(0);
+              } else if (e.key === "End") {
+                e.preventDefault();
+                focusAndChange(tabs.length - 1);
               }
             }}
             className={cn(
-              "inline-flex min-h-10 shrink-0 items-center gap-1.5 rounded-lg border px-3.5 py-2 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--obaf-primary)] cursor-pointer",
+              "inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-lg border px-3.5 py-2 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--obaf-primary)] sm:min-h-10 cursor-pointer",
               selected
                 ? "border-[var(--obaf-primary)] bg-[var(--obaf-primary)] text-[var(--obaf-primary-foreground)] shadow-xs"
                 : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50 hover:text-slate-900",

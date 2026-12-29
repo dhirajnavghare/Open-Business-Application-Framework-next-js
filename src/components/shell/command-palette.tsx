@@ -74,13 +74,20 @@ export function CommandPalette({
   const router = useRouter();
   const paletteRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const optionRefs = useRef<Array<HTMLLIElement | null>>([]);
   const helpRef = useRef<HTMLDivElement>(null);
   const listId = useId();
   const helpTitleId = useId();
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
 
-  useFocusTrap(open, paletteRef, () => onOpenChange(false), inputRef);
+  const closePalette = () => {
+    onOpenChange(false);
+    setQuery("");
+    setActiveIndex(0);
+  };
+
+  useFocusTrap(open, paletteRef, closePalette, inputRef);
   useFocusTrap(helpOpen, helpRef, () => onHelpOpenChange(false));
 
   // Global keyboard shortcuts: Cmd/Ctrl+K for palette, ? (outside inputs) for help
@@ -214,10 +221,13 @@ export function CommandPalette({
 
   const safeIndex = Math.min(activeIndex, Math.max(0, filtered.length - 1));
 
+  useEffect(() => {
+    if (!open) return;
+    optionRefs.current[safeIndex]?.scrollIntoView({ block: "nearest" });
+  }, [open, safeIndex, filtered.length]);
+
   const runSelection = (item: CommandItem) => {
-    onOpenChange(false);
-    setQuery("");
-    setActiveIndex(0);
+    closePalette();
     router.push(item.href);
   };
 
@@ -229,7 +239,7 @@ export function CommandPalette({
           role="dialog"
           aria-modal="true"
           aria-label="Quick command palette"
-          onClick={() => onOpenChange(false)}
+          onClick={closePalette}
         >
           <div
             ref={paletteRef}
@@ -242,8 +252,9 @@ export function CommandPalette({
                 ref={inputRef}
                 type="text"
                 role="combobox"
-                aria-expanded="true"
-                aria-controls={listId}
+                aria-autocomplete="list"
+                aria-expanded={filtered.length > 0}
+                aria-controls={filtered.length > 0 ? listId : undefined}
                 aria-activedescendant={filtered[safeIndex] ? `${listId}-${safeIndex}` : undefined}
                 aria-label="Jump to module or action"
                 placeholder="Jump to a module or action… (e.g. new invoice, grn, gstr)"
@@ -270,9 +281,9 @@ export function CommandPalette({
               />
               <button
                 type="button"
-                onClick={() => onOpenChange(false)}
+                onClick={closePalette}
                 aria-label="Close command palette"
-                className="inline-flex h-8 w-8 items-center justify-center rounded-md text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+                className="inline-flex h-10 w-10 items-center justify-center rounded-md text-slate-500 hover:bg-slate-100 hover:text-slate-900 sm:h-8 sm:w-8"
               >
                 <X className="h-4 w-4" aria-hidden="true" />
               </button>
@@ -282,18 +293,18 @@ export function CommandPalette({
               {filtered.length} command{filtered.length === 1 ? "" : "s"} available
             </div>
 
-            <ul
-              id={listId}
-              role="listbox"
-              aria-label="Available commands"
-              className="max-h-80 overflow-y-auto p-2"
-            >
-              {filtered.length === 0 ? (
-                <li className="px-4 py-8 text-center text-sm text-slate-600">
-                  No matching commands for &ldquo;{query}&rdquo;. Try searching for billing, stock, LR, or security.
-                </li>
-              ) : (
-                filtered.map((item, idx) => {
+            {filtered.length === 0 ? (
+              <p role="status" className="px-4 py-8 text-center text-sm text-slate-600">
+                No matching commands for &ldquo;{query}&rdquo;. Try searching for billing, stock, LR, or security.
+              </p>
+            ) : (
+              <ul
+                id={listId}
+                role="listbox"
+                aria-label="Available commands"
+                className="max-h-80 overflow-y-auto p-2"
+              >
+                {filtered.map((item, idx) => {
                   const selected = idx === safeIndex;
                   const showGroup = idx === 0 || filtered[idx - 1]?.group !== item.group;
                   return (
@@ -307,6 +318,9 @@ export function CommandPalette({
                         </li>
                       )}
                       <li
+                        ref={(el) => {
+                          optionRefs.current[idx] = el;
+                        }}
                         id={`${listId}-${idx}`}
                         role="option"
                         aria-selected={selected}
@@ -328,9 +342,9 @@ export function CommandPalette({
                       </li>
                     </React.Fragment>
                   );
-                })
-              )}
-            </ul>
+                })}
+              </ul>
+            )}
 
             <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 bg-slate-50 px-4 py-2 text-[11px] text-slate-600">
               <span>↑↓ navigate • ↵ open • Esc close</span>

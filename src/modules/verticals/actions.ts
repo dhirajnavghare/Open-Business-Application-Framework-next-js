@@ -229,8 +229,10 @@ export async function gateCheckInAction(raw: unknown) {
   const res = await db.transaction(async (tx) => {
     const [mod] = await tx.select({ configJson: tenantModules.configJson }).from(tenantModules).where(and(eq(tenantModules.tenantId, ctx.tenantId), eq(tenantModules.moduleKey, "warehouse_gate"))).limit(1);
     const cfg = (mod?.configJson ?? {}) as Record<string, unknown>;
-    const freeHours = input.freeHours ?? Number(cfg.defaultFreeHours ?? 4);
-    const detentionRatePerHr = toMoneyString(input.detentionRatePerHr ?? Number(cfg.defaultDetentionRate ?? 250));
+    const rawFree = Number(cfg.defaultFreeHours ?? 4);
+    const rawDet = Number(cfg.defaultDetentionRate ?? 250);
+    const freeHours = input.freeHours ?? (Number.isFinite(rawFree) ? Math.max(0, Math.min(168, Math.floor(rawFree))) : 4);
+    const detentionRatePerHr = toMoneyString(input.detentionRatePerHr ?? (Number.isFinite(rawDet) && rawDet >= 0 ? rawDet : 250));
     const passNumber = await getNextDocumentNumber(ctx.tenantId, "GAT", tx, { prefix: "GAT" });
     await tx.insert(modGateEntries).values({
       id, tenantId: ctx.tenantId, passNumber,
@@ -281,7 +283,7 @@ export async function createRmcChalanAction(raw: unknown) {
     siteName: z.string().min(2).max(160),
     mixGrade: z.string().min(2).max(48),
     mixerVehicle: z.string().min(4).max(32),
-    qtyCum: z.coerce.number().positive().max(1000),
+    qtyCum: z.coerce.number().min(0.0001).max(1000),
     ratePerCum: z.coerce.number().min(0).max(100_000),
     slumpMm: z.string().max(24).optional().default(""),
   }).strict().parse(raw);
@@ -546,9 +548,19 @@ export async function recordEventReturnAction(raw: unknown) {
     const allReturned = allItems.every(
       (row) => row.qtyReturned + row.qtyDamaged >= row.qtyIssued,
     );
+    const [currentBkg] = await tx
+      .select({ status: modEventBookings.status })
+      .from(modEventBookings)
+      .where(and(eq(modEventBookings.id, item.bookingId), eq(modEventBookings.tenantId, ctx.tenantId)))
+      .limit(1);
+    const nextStatus = allReturned
+      ? "RETURNED"
+      : currentBkg?.status === "DISPATCHED"
+        ? "DISPATCHED"
+        : "BOOKED";
     await tx
       .update(modEventBookings)
-      .set({ damageCharge: totalDamage, status: allReturned ? "RETURNED" : "BOOKED" })
+      .set({ damageCharge: totalDamage, status: nextStatus })
       .where(and(eq(modEventBookings.id, item.bookingId), eq(modEventBookings.tenantId, ctx.tenantId)));
     await appendAuditLog({ tenantId: ctx.tenantId, actorUserId: ctx.userId, actorRole: ctx.tenantRole, action: "events.returned", resourceType: "mod_event_booking", resourceId: item.bookingId, ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, payload: { damageCharge: totalDamage } }, tx);
     return { ok: true, damageCharge: totalDamage };
@@ -564,6 +576,14 @@ export async function settleEventBookingAction(rawId: string) {
     const [bkg] = await tx.select({ id: modEventBookings.id, status: modEventBookings.status }).from(modEventBookings).where(and(eq(modEventBookings.id, id), eq(modEventBookings.tenantId, ctx.tenantId))).limit(1).for("update");
     if (!bkg) throw new Error("Event booking not found.");
     if (bkg.status === "SETTLED") throw new Error("Booking is already settled.");
+    const items = await tx
+      .select({ qtyIssued: modEventBookingItems.qtyIssued, qtyReturned: modEventBookingItems.qtyReturned, qtyDamaged: modEventBookingItems.qtyDamaged })
+      .from(modEventBookingItems)
+      .where(and(eq(modEventBookingItems.bookingId, id), eq(modEventBookingItems.tenantId, ctx.tenantId)));
+    const hasUnreturned = items.some((row) => row.qtyReturned + row.qtyDamaged < row.qtyIssued);
+    if (hasUnreturned) {
+      throw new Error("Record returned or damaged quantities for all issued items before settling.");
+    }
     await tx.update(modEventBookings).set({ status: "SETTLED" }).where(and(eq(modEventBookings.id, id), eq(modEventBookings.tenantId, ctx.tenantId)));
     await appendAuditLog({ tenantId: ctx.tenantId, actorUserId: ctx.userId, actorRole: ctx.tenantRole, action: "events.settled", resourceType: "mod_event_booking", resourceId: id, ipAddress: ctx.ipAddress, userAgent: ctx.userAgent }, tx);
   });
@@ -642,7 +662,7 @@ export async function createSolarProjectAction(raw: unknown) {
     ownerName: z.string().min(2).max(160),
     ownerPhone: z.string().max(32).optional().default(""),
     city: z.string().min(2).max(100).default("Nagpur"),
-    capacityKw: z.coerce.number().positive().max(10_000),
+    capacityKw: z.coerce.number().min(0.0001).max(10_000),
     discomConsumerNo: z.string().min(4).max(64),
     projectValue: z.coerce.number().min(0).max(100_000_000),
     subsidyAmount: z.coerce.number().min(0).max(10_000_000).default(0),
@@ -698,27 +718,36 @@ export async function createMillRunAction(raw: unknown) {
   const input = z.object({
     commodity: z.string().min(2).max(120),
     weighbridgeTicket: z.string().max(64).optional().default(""),
-    inputWeightKg: z.coerce.number().positive().max(1_000_000),
+    inputWeightKg: z.coerce.number().min(0.0001).max(1_000_000),
     outputWeightKg: z.coerce.number().min(0).max(1_000_000),
     byproductWeightKg: z.coerce.number().min(0).max(1_000_000).default(0),
     notes: z.string().max(240).optional().default(""),
   }).strict().parse(raw);
 
   const calc = computeMillYield(input);
+  const ticket = input.weighbridgeTicket.trim() ? input.weighbridgeTicket.trim().toUpperCase() : null;
   const id = nodeCrypto.randomUUID();
-  const res = await db.transaction(async (tx) => {
-    const runNumber = await getNextDocumentNumber(ctx.tenantId, "MIL", tx, { prefix: "MIL" });
-    await tx.insert(modMillRuns).values({
-      id, tenantId: ctx.tenantId, runNumber,
-      commodity: input.commodity,
-      weighbridgeTicket: input.weighbridgeTicket || null,
-      source: "MANUAL",
-      ...calc,
-      notes: input.notes || null, createdBy: ctx.userId,
+  let res: { ok: true; id: string; runNumber: string; yieldPct: string };
+  try {
+    res = await db.transaction(async (tx) => {
+      const runNumber = await getNextDocumentNumber(ctx.tenantId, "MIL", tx, { prefix: "MIL" });
+      await tx.insert(modMillRuns).values({
+        id, tenantId: ctx.tenantId, runNumber,
+        commodity: input.commodity.trim(),
+        weighbridgeTicket: ticket,
+        source: "MANUAL",
+        ...calc,
+        notes: input.notes || null, createdBy: ctx.userId,
+      });
+      await appendAuditLog({ tenantId: ctx.tenantId, actorUserId: ctx.userId, actorRole: ctx.tenantRole, action: "mill.run_created", resourceType: "mod_mill_run", resourceId: id, ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, payload: { runNumber, weighbridgeTicket: ticket, yieldPct: calc.yieldPct } }, tx);
+      return { ok: true, id, runNumber, yieldPct: calc.yieldPct };
     });
-    await appendAuditLog({ tenantId: ctx.tenantId, actorUserId: ctx.userId, actorRole: ctx.tenantRole, action: "mill.run_created", resourceType: "mod_mill_run", resourceId: id, ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, payload: { runNumber, yieldPct: calc.yieldPct } }, tx);
-    return { ok: true, id, runNumber, yieldPct: calc.yieldPct };
-  });
+  } catch (err) {
+    if (ticket && isDuplicateKeyError(err)) {
+      throw new Error(`Weighbridge ticket "${ticket}" has already been recorded.`);
+    }
+    throw err;
+  }
   revalidatePath("/mill");
   return res;
 }
@@ -731,7 +760,7 @@ export async function recordKarigarTxnAction(raw: unknown) {
     karigarName: z.string().min(2).max(140),
     metal: z.enum(["GOLD_24K", "GOLD_22K", "SILVER"]).default("GOLD_22K"),
     txnType: z.enum(["ISSUE", "RECEIPT", "MELTING_LOSS"]),
-    grossWeightG: z.coerce.number().positive().max(100_000),
+    grossWeightG: z.coerce.number().min(0.0001).max(100_000),
     purityPct: z.coerce.number().min(1).max(100).default(91.6),
     makingCharge: z.coerce.number().min(0).max(10_000_000).default(0),
     notes: z.string().max(240).optional().default(""),

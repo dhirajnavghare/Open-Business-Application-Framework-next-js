@@ -1,6 +1,7 @@
 import { hasRolePermission, requireModule } from "@/core/security/guard";
 import { getBillingWorkspaceData } from "@/modules/billing/queries";
 import { parseBillingConfig } from "@/modules/billing/config";
+import { todayIsoIst } from "@/lib/date-utils";
 import { BillingWorkspace } from "@/modules/billing/components/billing-workspace";
 
 export default async function BillingPage({
@@ -20,6 +21,7 @@ export default async function BillingPage({
   return (
     <BillingWorkspace
       initialTab={initialTab}
+      defaultMonth={todayIsoIst().slice(0, 7)}
       taxMode={blueprint.profile.taxMode}
       enableMandiPatti={cfg.enableMandiPatti}
       enableThermal80mm={cfg.enableThermal80mm}

@@ -75,6 +75,11 @@ export function InventoryWorkspace({
 }: InventoryProps) {
   const router = useRouter();
   const [tab, setTab] = useState<"stock" | "grn" | "movements" | "hamali" | "godowns" | "import">(initialTab);
+  const [prevInitialTab, setPrevInitialTab] = useState(initialTab);
+  if (initialTab !== prevInitialTab) {
+    setPrevInitialTab(initialTab);
+    setTab(initialTab);
+  }
   const [busy, setBusy] = useState(false);
 
   const [stockSearch, setStockSearch] = useState("");

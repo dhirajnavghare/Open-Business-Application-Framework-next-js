@@ -344,7 +344,7 @@ export function EventsWorkspace({
                                     className="text-[11px] font-medium text-teal-700 hover:underline cursor-pointer"
                                     onClick={() => {
                                       setReturningItemId(it.id);
-                                      setQtyReturned(String(it.qtyReturned || it.qtyIssued));
+                                      setQtyReturned(String(it.qtyReturned || Math.max(0, it.qtyIssued - it.qtyDamaged)));
                                       setQtyDamaged(String(it.qtyDamaged));
                                     }}
                                   >
@@ -441,7 +441,7 @@ export function EventsWorkspace({
                       </TableCell>
                       <TableCell className="text-right font-mono text-xs align-top">
                         <div className="font-semibold text-slate-900">{formatINR(b.quotedAmount)}</div>
-                        <div className={Number(b.damageCharge) > 0 ? "text-amber-800" : "text-slate-400"}>
+                        <div className={Number(b.damageCharge) > 0 ? "text-amber-800" : "text-slate-600"}>
                           Dmg: {formatINR(b.damageCharge)}
                         </div>
                       </TableCell>
@@ -455,10 +455,10 @@ export function EventsWorkspace({
                               <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" /> Settle
                             </Button>
                           ) : (
-                            <span className="text-xs text-slate-400">Open</span>
+                            <span className="text-xs text-slate-600">Open</span>
                           )
                         ) : (
-                          <span className="text-xs text-slate-400">Closed</span>
+                          <span className="text-xs text-slate-600">Closed</span>
                         )}
                       </TableCell>
                     </TableRow>

@@ -328,6 +328,7 @@ export const modMillRuns = mysqlTable(
   },
   (t) => [
     uniqueIndex("uq_mill_runs_num").on(t.tenantId, t.runNumber),
+    uniqueIndex("uq_mill_runs_ticket").on(t.tenantId, t.weighbridgeTicket),
     index("idx_mill_runs_tenant").on(t.tenantId, t.commodity),
   ],
 );

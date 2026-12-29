@@ -29,6 +29,8 @@ import { formatDateShort } from "@/lib/utils";
 
 type LogisticsProps = {
   initialTab?: "lrs" | "new" | "manifests" | "vehicles" | "expenses";
+  tenantId: string;
+  userId: string;
   lrs: Array<{
     id: string;
     lrNumber: string;
@@ -95,6 +97,8 @@ function getOnlineSnapshot() {
 
 export function LogisticsWorkspace({
   initialTab = "lrs",
+  tenantId,
+  userId,
   lrs,
   parties,
   vehicles,
@@ -110,6 +114,11 @@ export function LogisticsWorkspace({
 }: LogisticsProps) {
   const router = useRouter();
   const [tab, setTab] = useState<"lrs" | "new" | "manifests" | "vehicles" | "expenses">(initialTab);
+  const [prevInitialTab, setPrevInitialTab] = useState(initialTab);
+  if (initialTab !== prevInitialTab) {
+    setPrevInitialTab(initialTab);
+    setTab(initialTab);
+  }
   const [busy, setBusy] = useState(false);
   const isOnline = useSyncExternalStore(subscribeOnlineStatus, getOnlineSnapshot, () => true);
   const [offlineQueue, setOfflineQueue] = useState<OfflineExpenseRecord[]>([]);
@@ -162,7 +171,7 @@ export function LogisticsWorkspace({
 
   const refreshQueue = async () => {
     try {
-      setOfflineQueue(await listOfflineExpenses());
+      setOfflineQueue(await listOfflineExpenses({ tenantId, userId }));
     } catch {
       // ignore blocked IDB
     }
@@ -170,7 +179,7 @@ export function LogisticsWorkspace({
 
   useEffect(() => {
     let active = true;
-    listOfflineExpenses()
+    listOfflineExpenses({ tenantId, userId })
       .then((items) => {
         if (active) setOfflineQueue(items);
       })
@@ -178,7 +187,7 @@ export function LogisticsWorkspace({
     return () => {
       active = false;
     };
-  }, []);
+  }, [tenantId, userId]);
 
   const filteredLrs = useMemo(() => {
     const q = lrSearch.trim().toLowerCase();
@@ -285,17 +294,22 @@ export function LogisticsWorkspace({
   const handleLogExpense = async (e: React.FormEvent) => {
     e.preventDefault();
     const idemKey = crypto.randomUUID();
-    const payload: OfflineExpenseRecord = {
-      idempotencyKey: idemKey,
+    const actionPayload = {
       expenseType: expType,
       amount: Number(expAmt),
       location: expLoc.trim(),
       notes: expNotes.trim(),
+      idempotencyKey: idemKey,
+    };
+    const offlineRecord: OfflineExpenseRecord = {
+      ...actionPayload,
+      tenantId,
+      userId,
       queuedAt: new Date().toISOString(),
     };
     if (!navigator.onLine) {
       try {
-        await enqueueOfflineExpense(payload);
+        await enqueueOfflineExpense(offlineRecord);
         await refreshQueue();
         toast.warning("No connection — saved on this device. Tap Sync when online.");
       } catch {
@@ -305,7 +319,7 @@ export function LogisticsWorkspace({
     }
     setBusy(true);
     try {
-      await logTripExpenseAction(payload);
+      await logTripExpenseAction(actionPayload);
       toast.success("Trip expense saved.");
       setExpNotes("");
       router.refresh();
@@ -313,14 +327,14 @@ export function LogisticsWorkspace({
       const msg = err instanceof Error ? err.message : "";
       const isNetworkError =
         !navigator.onLine ||
-        /failed to fetch|networkerror|load failed|fetch/i.test(msg) ||
-        err instanceof TypeError;
+        err instanceof TypeError ||
+        /^(failed to fetch|networkerror|load failed)/i.test(msg.trim());
       if (!isNetworkError) {
         toast.error(msg || "Could not save trip expense. Check your inputs.");
         return;
       }
       try {
-        await enqueueOfflineExpense(payload);
+        await enqueueOfflineExpense(offlineRecord);
         await refreshQueue();
         toast.warning("Could not reach server — saved safely on this device.");
       } catch {
@@ -344,6 +358,8 @@ export function LogisticsWorkspace({
   const syncOfflineQueue = async () => {
     setBusy(true);
     let synced = 0;
+    let skippedInvalid = 0;
+    let stoppedForConnection = false;
     for (const item of offlineQueue) {
       try {
         await logTripExpenseAction({
@@ -355,13 +371,27 @@ export function LogisticsWorkspace({
         });
         await removeOfflineExpense(item.idempotencyKey);
         synced++;
-      } catch {
-        break;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "";
+        const isNetworkOrAuth =
+          !navigator.onLine ||
+          err instanceof TypeError ||
+          /unauthorized|authentication|session|failed to fetch|networkerror|load failed/i.test(msg);
+        if (isNetworkOrAuth) {
+          stoppedForConnection = true;
+          break;
+        }
+        // Skip permanent validation error instead of head-of-line blocking later valid entries
+        skippedInvalid++;
       }
     }
     await refreshQueue();
     if (synced > 0) toast.success(`Uploaded ${synced} saved expense(s).`);
-    else if (offlineQueue.length > 0) toast.error("Still could not sync. Your entries remain safely saved on this device.");
+    if (skippedInvalid > 0) {
+      toast.warning(`${skippedInvalid} queued item(s) failed validation — review or discard them.`);
+    } else if (stoppedForConnection && offlineQueue.length > 0) {
+      toast.error("Connection or session interrupted. Sign in again or retry when online.");
+    }
     setBusy(false);
     router.refresh();
   };

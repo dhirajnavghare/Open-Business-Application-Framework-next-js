@@ -66,27 +66,30 @@ export async function POST(request: NextRequest) {
     for (const r of rows) {
       const cfg = parseRecoveryConfig(r.configJson);
       if (!cfg.autoQueueCronReminders) continue;
-      const { overdue } = await getRecoveryWorkspaceData(r.tenantId);
+      // Process ALL open invoices (no silent 250-row truncation)
+      const { overdue } = await getRecoveryWorkspaceData(r.tenantId, db, { openInvoiceLimit: null });
 
-      // Prefetch today's already-reminded invoice IDs in ONE query (eliminates N+1)
+      // Prefetch today's already-reminded/failed invoice IDs in chunked IN batches (prevents infinite FAILED retry loops)
       const eligible = overdue.filter((item) => item.daysOverdue >= cfg.minOverdueDays && Boolean(item.phone));
       if (eligible.length === 0) continue;
 
-      const remindedRows = await db
-        .select({ refId: modRecoveryOutbox.refId })
-        .from(modRecoveryOutbox)
-        .where(
-          and(
-            eq(modRecoveryOutbox.tenantId, r.tenantId),
-            inArray(
-              modRecoveryOutbox.refId,
-              eligible.map((item) => item.invoiceId),
+      const alreadyReminded = new Set<string>();
+      const CHUNK = 400;
+      for (let i = 0; i < eligible.length; i += CHUNK) {
+        const chunkIds = eligible.slice(i, i + CHUNK).map((item) => item.invoiceId);
+        const remindedRows = await db
+          .select({ refId: modRecoveryOutbox.refId })
+          .from(modRecoveryOutbox)
+          .where(
+            and(
+              eq(modRecoveryOutbox.tenantId, r.tenantId),
+              inArray(modRecoveryOutbox.refId, chunkIds),
+              inArray(modRecoveryOutbox.status, ["QUEUED", "SENT", "DELIVERED", "FAILED"]),
+              gte(modRecoveryOutbox.createdAt, dayStartUtc),
             ),
-            inArray(modRecoveryOutbox.status, ["QUEUED", "SENT", "DELIVERED"]),
-            gte(modRecoveryOutbox.createdAt, dayStartUtc),
-          ),
-        );
-      const alreadyReminded = new Set(remindedRows.map((row) => row.refId));
+          );
+        for (const row of remindedRows) alreadyReminded.add(row.refId);
+      }
 
       for (const item of eligible) {
         if (alreadyReminded.has(item.invoiceId)) {

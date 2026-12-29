@@ -27,44 +27,54 @@ jobs:
           persist-credentials: false
         env:
           GIT_DEFAULT_HASH: sha256
+      - name: Compute lowercase GHCR image name
+        id: meta
+        env:
+          REPO_NAME: ${{ github.repository }}
+        run: |
+          echo "image=ghcr.io/${REPO_NAME,,}" >> "$GITHUB_OUTPUT"
       - uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - uses: docker/setup-buildx-action@v4
-      - name: Build local image for pre-push security scan
+      - name: Build single OCI archive for scan and exact-digest push
         uses: docker/build-push-action@v7
         with:
-          load: true
-          tags: obaf-scan:local
-      - name: Scan container image with Trivy (HIGH & CRITICAL)
+          provenance: mode=max
+          outputs: type=oci,dest=/tmp/obaf-image.tar
+          tags: ${{ steps.meta.outputs.image }}:${{ github.ref_name }}
+      - name: Scan built OCI image archive with Trivy (HIGH & CRITICAL)
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           scan-type: image
-          image-ref: obaf-scan:local
+          input: /tmp/obaf-image.tar
           scanners: vuln,misconfig,secret
           severity: HIGH,CRITICAL
           exit-code: "1"
-      - name: Build and push obaf/platform image
-        id: build
-        uses: docker/build-push-action@v7
-        with:
-          push: true
-          provenance: mode=max
-          tags: |
-            ghcr.io/${{ github.repository }}:${{ github.ref_name }}
-            ghcr.io/${{ github.repository }}:latest
+      - name: Push verified OCI artifact directly (zero rebuild TOCTOU)
+        id: push
+        env:
+          IMAGE: ${{ steps.meta.outputs.image }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          docker load -i /tmp/obaf-image.tar
+          docker tag "${IMAGE}:${TAG}" "${IMAGE}:latest"
+          docker push "${IMAGE}:${TAG}"
+          docker push "${IMAGE}:latest"
+          DIGEST="$(docker inspect --format='{{index .RepoDigests 0}}' "${IMAGE}:${TAG}" | awk -F@ '{print $2}')"
+          echo "digest=${DIGEST}" >> "$GITHUB_OUTPUT"
       - name: Install Cosign
         uses: sigstore/cosign-installer@v3
       - name: Sign container image digest with keyless Sigstore Cosign
         env:
-          IMAGE_REF: ghcr.io/${{ github.repository }}@${{ steps.build.outputs.digest }}
+          IMAGE_REF: ${{ steps.meta.outputs.image }}@${{ steps.push.outputs.digest }}
         run: cosign sign --yes "$IMAGE_REF"
       - name: Generate CycloneDX SBOM from signed digest
         uses: anchore/sbom-action@v0
         with:
-          image: ghcr.io/${{ github.repository }}@${{ steps.build.outputs.digest }}
+          image: ${{ steps.meta.outputs.image }}@${{ steps.push.outputs.digest }}
           format: cyclonedx-json
           output-file: obaf-image-sbom.cdx.json
       - name: Upload Image SBOM Artifact

@@ -119,7 +119,7 @@ export function ${pascal}Workspace() {
 
 console.log(`[create:module] Created src/modules/${rawKey}/`);
 console.log(`Next steps:`);
-console.log(`  1. Export ./modules/${rawKey}/schema from src/db/schema/index.ts`);
+console.log(`  1. Export ../../modules/${rawKey}/schema from src/db/schema/index.ts`);
 console.log(`  2. Register "${rawKey}" in src/core/config/modules.ts`);
 console.log(`  3. Register init${pascal}Hooks() in src/core/hooks/bootstrap.ts`);
 console.log(`  4. Add src/app/${rawKey}/layout.tsx (requireModule) & page.tsx`);

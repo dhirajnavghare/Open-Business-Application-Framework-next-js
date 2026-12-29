@@ -277,7 +277,7 @@ export function RmcWorkspace({
                           </Button>
                         )
                       ) : (
-                        <span className="text-xs text-slate-400">Confirmed</span>
+                        <span className="text-xs text-slate-600">Confirmed</span>
                       )}
                     </TableCell>
                   </TableRow>

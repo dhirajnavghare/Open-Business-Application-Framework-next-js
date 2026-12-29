@@ -16,6 +16,8 @@ export type Gstr1InvoiceInput = {
   partyGstin: string | null; // Decrypted server-side ONLY for authorized finalize/admin role
   partyStateCode: string | null;
   subtotal: string;
+  discountTotal?: string;
+  roundOff?: string;
   cgstTotal: string;
   sgstTotal: string;
   igstTotal: string;
@@ -36,7 +38,14 @@ export type Gstr1InvoiceInput = {
 
 export type Gstr1Warning = {
   invoiceNumber: string;
-  code: "MISSING_HSN" | "MISSING_STATE_CODE" | "INVALID_GSTIN" | "ZERO_TAX_ON_GST_INVOICE";
+  code:
+    | "MISSING_HSN"
+    | "MISSING_STATE_CODE"
+    | "INVALID_GSTIN"
+    | "ZERO_TAX_ON_GST_INVOICE"
+    | "PLACE_OF_SUPPLY_MISMATCH"
+    | "NON_GST_EXCLUDED"
+    | "PATTI_INWARD_EXCLUDED";
   message: string;
 };
 
@@ -48,6 +57,7 @@ export type Gstr1ExportResult = {
   summary: {
     includedInvoices: number;
     skippedDraftOrCancelled: number;
+    excludedPattiOrNonGst: number;
     b2bCount: number;
     b2csCount: number;
     exemptCount: number;
@@ -98,6 +108,45 @@ export type Gstr1ExportResult = {
 };
 
 const GSTIN_RE = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/;
+const STATE_CODE_RE = /^(0[1-9]|[12]\d|3[0-8]|97)$/;
+
+const UQC_MAP: Record<string, string> = {
+  PCS: "PCS-PIECES",
+  PC: "PCS-PIECES",
+  PIECE: "PCS-PIECES",
+  PIECES: "PCS-PIECES",
+  NOS: "NOS-NUMBERS",
+  NO: "NOS-NUMBERS",
+  UNIT: "UNT-UNITS",
+  KG: "KGS-KILOGRAMS",
+  KGS: "KGS-KILOGRAMS",
+  GM: "GMS-GRAMMES",
+  GMS: "GMS-GRAMMES",
+  QTL: "QTL-QUINTAL",
+  QUINTAL: "QTL-QUINTAL",
+  TON: "TON-TONNES",
+  MT: "MTS-METRIC TON",
+  BOX: "BOX-BOX",
+  BAG: "BAG-BAGS",
+  LTR: "LTR-LITRES",
+  L: "LTR-LITRES",
+  ML: "MLT-MILLILITRE",
+  MTR: "MTR-METERS",
+  M: "MTR-METERS",
+  SQFT: "SQF-SQUARE FEET",
+  CUM: "CBM-CUBIC METERS",
+  CBM: "CBM-CUBIC METERS",
+  SET: "SET-SETS",
+  STRIP: "OTH-OTHERS",
+  PACK: "PAC-PACKS",
+  TRIP: "OTH-OTHERS",
+};
+
+function mapUqc(rawUnit: string): string {
+  const clean = rawUnit.trim().toUpperCase();
+  if (!clean) return "OTH-OTHERS";
+  return UQC_MAP[clean] ?? "OTH-OTHERS";
+}
 
 function toGstDate(isoDate: string): string {
   const [y, m, d] = isoDate.split("-");
@@ -106,20 +155,33 @@ function toGstDate(isoDate: string): string {
 
 /**
  * Pure deterministic GSTR-1 aggregator and pre-flight validator using exact BigInt math.
- * Excludes DRAFT and CANCELLED invoices. Separates B2B, B2CS, Exempt/Non-GST, and HSN/SAC tables.
+ * - Excludes DRAFT and CANCELLED invoices.
+ * - Excludes inward Mandi PATTI and COMPOSITION/NON_GST records from outward GST totals (with explicit warnings).
+ * - Uses `subtotal - discountTotal` (never folds `roundOff` into taxable value).
+ * - Prefers valid buyer GSTIN state prefix over stale/default state code for Place of Supply.
+ * - Uses exact per-line `cgstAmount`/`sgstAmount`/`igstAmount` for mixed-rate B2CS & HSN buckets.
  */
 export function buildGstr1Report(params: {
   period: string; // YYYY-MM
   supplierGstin: string | null;
   supplierStateCode: string | null;
   invoices: Gstr1InvoiceInput[];
+  initialSkippedCount?: number;
 }): Gstr1ExportResult {
   const [year, month] = params.period.split("-");
   const fp = `${month ?? "01"}${year ?? "2026"}`;
-  const supplierState = (params.supplierStateCode ?? "").trim().padStart(2, "0").slice(-2);
+  const rawSupState = (params.supplierStateCode ?? "").trim().padStart(2, "0").slice(-2);
+  const supGstinClean = (params.supplierGstin ?? "").trim().toUpperCase();
+  const supplierState =
+    supGstinClean.length >= 2 && STATE_CODE_RE.test(supGstinClean.slice(0, 2))
+      ? supGstinClean.slice(0, 2)
+      : STATE_CODE_RE.test(rawSupState)
+        ? rawSupState
+        : "";
 
   let includedInvoices = 0;
-  let skippedDraftOrCancelled = 0;
+  let skippedDraftOrCancelled = params.initialSkippedCount ?? 0;
+  let excludedPattiOrNonGst = 0;
   let totalTaxable = "0.00";
   let totalCgst = "0.00";
   let totalSgst = "0.00";
@@ -144,15 +206,33 @@ export function buildGstr1Report(params: {
       skippedDraftOrCancelled++;
       continue;
     }
+
+    // Inward Mandi Patti is a purchase/farmer settlement bill, NOT an outward GST supply
+    if (inv.invoiceType === "PATTI") {
+      excludedPattiOrNonGst++;
+      warnings.push({
+        invoiceNumber: inv.invoiceNumber,
+        code: "PATTI_INWARD_EXCLUDED",
+        message: "Mandi Patti settlement excluded from outward GSTR-1 totals.",
+      });
+      continue;
+    }
+
+    // Composition (CMP-08) and Non-GST bills are excluded from regular GSTR-1 tax/exempt tables
+    if (inv.taxMode !== "GST") {
+      excludedPattiOrNonGst++;
+      warnings.push({
+        invoiceNumber: inv.invoiceNumber,
+        code: "NON_GST_EXCLUDED",
+        message: `${inv.taxMode} bill excluded from regular GST outward GSTR-1 tables.`,
+      });
+      continue;
+    }
+
     includedInvoices++;
     totalGrand = addMoney(totalGrand, inv.grandTotal);
 
-    const isExempt =
-      inv.taxMode !== "GST" ||
-      inv.invoiceType === "BILL_OF_SUPPLY" ||
-      inv.invoiceType === "PATTI";
-
-    if (isExempt) {
+    if (inv.invoiceType === "BILL_OF_SUPPLY") {
       exempt.push({
         inum: inv.invoiceNumber,
         idt: toGstDate(inv.issueDateIso),
@@ -164,15 +244,26 @@ export function buildGstr1Report(params: {
     }
 
     const totalTax = addMoney(addMoney(inv.cgstTotal, inv.sgstTotal), inv.igstTotal);
-    const taxableVal = subMoney(inv.grandTotal, totalTax);
-    const cleanTaxable = compareMoney(taxableVal, "0.00") >= 0 ? taxableVal : inv.subtotal;
+    const baseNet = subMoney(inv.subtotal, inv.discountTotal ?? "0.00");
+    const roundOff = inv.roundOff ?? "0.00";
+    const derivedFromGrand = subMoney(subMoney(inv.grandTotal, totalTax), roundOff);
+    const cleanTaxable =
+      compareMoney(baseNet, "0.00") > 0
+        ? baseNet
+        : compareMoney(derivedFromGrand, "0.00") >= 0
+          ? derivedFromGrand
+          : "0.00";
+
     const isInter = compareMoney(inv.igstTotal, "0.00") > 0;
-    const rawPartyState = (inv.partyStateCode ?? "").trim();
-    const pos = rawPartyState
-      ? rawPartyState.padStart(2, "0").slice(-2)
-      : inv.partyGstin && inv.partyGstin.length >= 2
-        ? inv.partyGstin.slice(0, 2)
-        : supplierState || "00";
+    const normalizedGstin = (inv.partyGstin ?? "").trim().toUpperCase();
+    const hasValidGstin = Boolean(normalizedGstin && GSTIN_RE.test(normalizedGstin));
+    const rawPartyState = (inv.partyStateCode ?? "").trim().padStart(2, "0").slice(-2);
+    const validPartyState = STATE_CODE_RE.test(rawPartyState) ? rawPartyState : "";
+
+    // Always prefer valid GSTIN 2-digit prefix over default/stale party stateCode
+    const pos = hasValidGstin
+      ? normalizedGstin.slice(0, 2)
+      : validPartyState || supplierState || "00";
 
     if (compareMoney(totalTax, "0.00") === 0) {
       warnings.push({
@@ -181,12 +272,28 @@ export function buildGstr1Report(params: {
         message: "GST invoice carries ₹0.00 tax — verify exempt/nil-rated classification.",
       });
     }
-    if (!rawPartyState && !(inv.partyGstin && GSTIN_RE.test(inv.partyGstin))) {
+    if (!validPartyState && !hasValidGstin) {
       warnings.push({
         invoiceNumber: inv.invoiceNumber,
         code: "MISSING_STATE_CODE",
-        message: "Party state code is missing; defaulted to supplier state for Place of Supply.",
+        message: "Party state code is missing or invalid; defaulted to supplier state for Place of Supply.",
       });
+    }
+    if (supplierState && STATE_CODE_RE.test(pos) && compareMoney(totalTax, "0.00") > 0) {
+      const sameState = pos === supplierState;
+      if (sameState && isInter) {
+        warnings.push({
+          invoiceNumber: inv.invoiceNumber,
+          code: "PLACE_OF_SUPPLY_MISMATCH",
+          message: `IGST charged even though Place of Supply (${pos}) matches supplier state (${supplierState}).`,
+        });
+      } else if (!sameState && !isInter) {
+        warnings.push({
+          invoiceNumber: inv.invoiceNumber,
+          code: "PLACE_OF_SUPPLY_MISMATCH",
+          message: `CGST/SGST charged even though Place of Supply (${pos}) differs from supplier state (${supplierState}).`,
+        });
+      }
     }
 
     totalTaxable = addMoney(totalTaxable, cleanTaxable);
@@ -194,8 +301,7 @@ export function buildGstr1Report(params: {
     totalSgst = addMoney(totalSgst, inv.sgstTotal);
     totalIgst = addMoney(totalIgst, inv.igstTotal);
 
-    const normalizedGstin = (inv.partyGstin ?? "").trim().toUpperCase();
-    if (normalizedGstin && !GSTIN_RE.test(normalizedGstin)) {
+    if (normalizedGstin && !hasValidGstin) {
       warnings.push({
         invoiceNumber: inv.invoiceNumber,
         code: "INVALID_GSTIN",
@@ -203,7 +309,7 @@ export function buildGstr1Report(params: {
       });
     }
 
-    if (normalizedGstin && GSTIN_RE.test(normalizedGstin)) {
+    if (hasValidGstin) {
       b2b.push({
         ctin: normalizedGstin,
         partyName: inv.partyName,
@@ -217,7 +323,6 @@ export function buildGstr1Report(params: {
         igst: inv.igstTotal,
       });
     } else {
-      // Bucket B2CS by (pos, supplyType, rate) using exact per-line GST when supplied
       const sply_ty: "INTRA" | "INTER" = isInter ? "INTER" : "INTRA";
       const hasPerLineTax =
         inv.lines.length > 0 &&
@@ -277,10 +382,11 @@ export function buildGstr1Report(params: {
           message: `Line "${line.description.slice(0, 40)}" is missing an HSN/SAC code.`,
         });
       }
-      const hsnKey = `${hsn || "UNMAPPED"}|${line.unit.toUpperCase() || "OTH"}`;
+      const uqc = mapUqc(line.unit);
+      const hsnKey = `${hsn || "UNMAPPED"}|${uqc}`;
       const agg = hsnMap.get(hsnKey) ?? {
         hsn_sc: hsn || "UNMAPPED",
-        uqc: line.unit.toUpperCase() || "OTH",
+        uqc,
         qty: "0.0000",
         txval: "0.00",
         camt: "0.00",
@@ -320,11 +426,12 @@ export function buildGstr1Report(params: {
   return {
     period: params.period,
     fp,
-    supplierGstin: params.supplierGstin,
+    supplierGstin: supGstinClean || null,
     supplierStateCode: supplierState || null,
     summary: {
       includedInvoices,
       skippedDraftOrCancelled,
+      excludedPattiOrNonGst,
       b2bCount: b2b.length,
       b2csCount: b2csMap.size,
       exemptCount: exempt.length,

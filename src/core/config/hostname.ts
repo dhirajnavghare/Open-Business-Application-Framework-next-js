@@ -23,5 +23,26 @@ export function normalizeAndValidateDomain(raw: string): { ok: true; domain: str
       return { ok: false, reason: `Invalid domain label "${label}". Use letters, numbers, and hyphens only.` };
     }
   }
+  if (
+    cleaned === "localhost" ||
+    cleaned.endsWith(".localhost") ||
+    cleaned.endsWith(".local") ||
+    cleaned.endsWith(".internal") ||
+    cleaned.endsWith(".invalid") ||
+    cleaned.endsWith(".test")
+  ) {
+    return { ok: false, reason: "Reserved or internal domain suffixes cannot be registered." };
+  }
+  for (const envUrl of [process.env.APP_URL, process.env.BETTER_AUTH_URL]) {
+    if (!envUrl) continue;
+    try {
+      const reservedHost = new URL(envUrl).hostname.toLowerCase().replace(/\.$/, "");
+      if (reservedHost && cleaned === reservedHost) {
+        return { ok: false, reason: "The platform's own hostname cannot be registered as a tenant custom domain." };
+      }
+    } catch {
+      // Ignore malformed env URL during isolated unit tests
+    }
+  }
   return { ok: true, domain: cleaned };
 }

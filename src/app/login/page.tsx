@@ -174,6 +174,7 @@ function LoginForm() {
         <form onSubmit={handleSubmit} className="space-y-4" noValidate={false}>
           {errorMessage && (
             <div
+              id="login-error-alert"
               role="alert"
               className="rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-sm text-red-800"
             >
@@ -191,6 +192,8 @@ function LoginForm() {
               autoComplete="email"
               inputMode="email"
               placeholder="you@business.com"
+              aria-invalid={Boolean(errorMessage)}
+              aria-describedby={errorMessage ? "login-error-alert" : undefined}
               value={email}
               onChange={(e) => setEmail(e.target.value)}
             />
@@ -205,6 +208,8 @@ function LoginForm() {
                 required
                 autoComplete="current-password"
                 placeholder="Enter your password"
+                aria-invalid={Boolean(errorMessage)}
+                aria-describedby={errorMessage ? "login-error-alert" : undefined}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 className="pr-11"
@@ -214,7 +219,7 @@ function LoginForm() {
                 onClick={() => setShowPassword((s) => !s)}
                 aria-label={showPassword ? "Hide password" : "Show password"}
                 aria-pressed={showPassword}
-                className="absolute right-1.5 top-1/2 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-md text-slate-600 hover:bg-slate-100 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-700"
+                className="absolute right-0.5 top-1/2 flex h-11 w-11 -translate-y-1/2 items-center justify-center rounded-md text-slate-600 hover:bg-slate-100 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-700 sm:right-1.5 sm:h-8 sm:w-8"
               >
                 {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
               </button>

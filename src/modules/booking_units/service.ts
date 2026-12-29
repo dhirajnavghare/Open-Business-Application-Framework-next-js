@@ -6,6 +6,7 @@ import {
   modUnitsBookings,
   modUnitsItems,
   tenantModules,
+  tenants,
 } from "@/db/schema";
 import { getNextDocumentNumber } from "@/core/sequences/next-number";
 import { appendAuditLog } from "@/core/audit/chain";
@@ -33,12 +34,20 @@ export async function reserveUnitAtomically(params: {
   userAgent?: string | null;
 }) {
   return db.transaction(async (tx) => {
+    // Canonical parent row lock prevents AB-BA deadlocks with sequence generation, confirm/release, and audit chain
+    await tx
+      .select({ id: tenants.id })
+      .from(tenants)
+      .where(eq(tenants.id, params.tenantId))
+      .limit(1)
+      .for("update");
+
     const [party] = await tx
-      .select({ id: coreParties.id })
+      .select({ id: coreParties.id, active: coreParties.active })
       .from(coreParties)
       .where(and(eq(coreParties.id, params.partyId), eq(coreParties.tenantId, params.tenantId)))
       .limit(1);
-    if (!party) throw new Error("Party not found in current tenant.");
+    if (!party || !party.active) throw new Error("Active party not found in current tenant.");
 
     const [unit] = await tx
       .select()
@@ -47,7 +56,7 @@ export async function reserveUnitAtomically(params: {
       .limit(1)
       .for("update");
 
-    if (!unit) throw new Error("Unit not found.");
+    if (!unit || !unit.active) throw new Error("Active unit not found.");
 
     if (unit.status === "HELD") {
       const activeHolds = await tx

@@ -140,12 +140,12 @@ export async function runAutoBootstrap(cryptoProviderName: string): Promise<Boot
           adminSkippedReason: "SEED_ADMIN_EMAIL is not a valid email address",
         };
       }
-      if (rawPassword.length < 12) {
+      if (rawPassword.length < 12 || rawPassword.length > 128) {
         return {
           ran: true,
           presetsUpserted: INDUSTRY_PRESETS.length,
           adminCreated: false,
-          adminSkippedReason: "SEED_ADMIN_PASSWORD must be at least 12 characters",
+          adminSkippedReason: "SEED_ADMIN_PASSWORD must be between 12 and 128 characters",
         };
       }
 

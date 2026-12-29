@@ -44,6 +44,7 @@ type UnitsProps = {
   bookings: Array<{
     id: string;
     bookingNumber: string;
+    unitId: string;
     unitCode: string;
     partyName: string;
     bookingType: string;
@@ -426,8 +427,9 @@ export function UnitsWorkspace({
                         : " Select an open green tile to create a new booking."}
                     </InlineHint>
                     {(() => {
+                      // Strictly match by unitId (never unitCode, which can repeat across floors/groups)
                       const activeHold = bookings.find(
-                        (b) => b.unitCode === selectedUnit.code && b.status === "HELD",
+                        (b) => b.unitId === selectedUnit.id && b.status === "HELD",
                       );
                       if (!activeHold) return null;
                       return (

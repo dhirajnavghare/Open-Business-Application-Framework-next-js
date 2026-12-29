@@ -7,17 +7,41 @@
  * Parses a decimal string/number into a scaled BigInt integer.
  * IMPORTANT: When passed a `bigint`, it is assumed to already be scaled by `10^scale`.
  */
+function numberToPlainDecimal(value: number): string {
+  const s = String(value);
+  if (!/[eE]/.test(s)) return s;
+  const [mantissa = "0", expRaw = "0"] = s.split(/[eE]/);
+  const exp = Number(expRaw);
+  const neg = mantissa.startsWith("-");
+  const unsigned = mantissa.replace(/^[+-]/, "");
+  const [intPart = "0", fracPart = ""] = unsigned.split(".");
+  const digits = intPart + fracPart;
+  const decPos = intPart.length + exp;
+  let plain: string;
+  if (decPos <= 0) {
+    plain = `0.${"0".repeat(-decPos)}${digits}`;
+  } else if (decPos >= digits.length) {
+    plain = `${digits}${"0".repeat(decPos - digits.length)}`;
+  } else {
+    plain = `${digits.slice(0, decPos)}.${digits.slice(decPos)}`;
+  }
+  return neg ? `-${plain}` : plain;
+}
+
 export function parseScaled(value: string | number | bigint, scale: number): bigint {
   if (typeof value === "bigint") return value;
-  const raw = typeof value === "number" ? value.toFixed(scale) : value.trim();
   if (typeof value === "number" && !Number.isFinite(value)) {
     throw new Error(`Invalid non-finite decimal value: ${value}`);
   }
+  const raw = typeof value === "number" ? numberToPlainDecimal(value) : value.trim();
   if (!raw || raw === "-" || raw === "+") return 0n;
   const negative = raw.startsWith("-");
   const unsigned = raw.replace(/^[+-]/, "");
-  // Reject malformed comma grouping like "1,,2,3"
-  if (unsigned.includes(",") && !/^\d{1,3}(,\d{2,3})*(\.\d+)?$/.test(unsigned)) {
+  // Reject malformed comma grouping and mixed Western/Indian grouping
+  if (
+    unsigned.includes(",") &&
+    !/^(?:\d{1,3}(?:,\d{3})+|\d{1,2}(?:,\d{2})+,\d{3})(?:\.\d+)?$/.test(unsigned)
+  ) {
     throw new Error(`Invalid grouped decimal value: "${value}"`);
   }
   const cleaned = unsigned.replace(/,/g, "");

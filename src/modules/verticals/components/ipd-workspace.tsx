@@ -178,11 +178,13 @@ export function IpdWorkspace({
     const msg = encodeURIComponent(
       `Hello ${r.patientName}, your lab report for ${r.testPanel} (Sample ${r.sampleCode}) is ready.${r.reportFileName ? ` File: ${r.reportFileName}` : ""}`,
     );
-    const popup = window.open(`https://wa.me/${phone}?text=${msg}`, "_blank", "noopener,noreferrer");
+    // HTML spec: window.open(..., "noopener,noreferrer") always returns null; clear opener explicitly instead
+    const popup = window.open(`https://wa.me/${phone}?text=${msg}`, "_blank");
     if (!popup) {
       toast.warning("Popup was blocked by your browser. Allow popups for this site, or click Mark Shared after sending manually.");
       return;
     }
+    popup.opener = null;
     markShared(r);
   };
 

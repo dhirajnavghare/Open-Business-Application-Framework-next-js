@@ -59,16 +59,6 @@ export async function authorizeIntegrationRequest(
   }
   const tenantId = match[1]!;
 
-  // Per-tenant cap isolates abuse even when proxy headers are disabled
-  const tenantRl = await checkRateLimit({
-    bucketKey: `integration:${moduleKey}:tenant:${tenantId}`,
-    limit: 60,
-    windowMs: 60_000,
-  });
-  if (!tenantRl.allowed) {
-    return { ok: false, status: 429, message: "Rate limit exceeded." };
-  }
-
   const [row] = await db
     .select({
       tenantStatus: tenants.status,
@@ -87,18 +77,27 @@ export async function authorizeIntegrationRequest(
     .where(eq(tenants.id, tenantId))
     .limit(1);
 
-  if (!row || row.tenantStatus !== "ACTIVE") {
+  const cfg = (row?.configJson ?? {}) as Record<string, unknown>;
+  const expectedHash = typeof cfg.integrationTokenHash === "string" ? cfg.integrationTokenHash : "";
+  const actualHash = sha3Hex(token);
+
+  // Verify token hash BEFORE returning module-disabled 403 or consuming authenticated per-tenant quota
+  if (!row || row.tenantStatus !== "ACTIVE" || !expectedHash || !timingSafeEqualStr(actualHash, expectedHash)) {
     return { ok: false, status: 401, message: "Invalid device integration key." };
   }
+
   if (!row.enabled) {
     return { ok: false, status: 403, message: `${moduleKey} module is disabled for this workspace.` };
   }
 
-  const cfg = (row.configJson ?? {}) as Record<string, unknown>;
-  const expectedHash = typeof cfg.integrationTokenHash === "string" ? cfg.integrationTokenHash : "";
-  const actualHash = sha3Hex(token);
-  if (!expectedHash || !timingSafeEqualStr(actualHash, expectedHash)) {
-    return { ok: false, status: 401, message: "Invalid device integration key." };
+  // Per-tenant cap isolates valid device traffic across workspaces even behind shared proxy settings
+  const tenantRl = await checkRateLimit({
+    bucketKey: `integration:${moduleKey}:tenant:${tenantId}`,
+    limit: 60,
+    windowMs: 60_000,
+  });
+  if (!tenantRl.allowed) {
+    return { ok: false, status: 429, message: "Rate limit exceeded." };
   }
 
   return { ok: true, tenantId, tenantSlug: row.tenantSlug };

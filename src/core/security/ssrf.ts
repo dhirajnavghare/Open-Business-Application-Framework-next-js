@@ -136,6 +136,12 @@ export async function validateOutboundWebhookUrl(
   if (url.protocol !== "https:" && !(allowHttp && url.protocol === "http:")) {
     return { ok: false, reason: "Only HTTPS webhook URLs are permitted." };
   }
+  if (url.username || url.password) {
+    return { ok: false, reason: "Embedded credentials in webhook URLs are not permitted." };
+  }
+  if (url.port && url.port !== "443" && !(allowHttp && url.protocol === "http:" && url.port === "80")) {
+    return { ok: false, reason: `Non-standard webhook port "${url.port}" is blocked.` };
+  }
 
   const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
   if (

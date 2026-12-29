@@ -63,7 +63,10 @@ export default async function PrintDocumentPage({
       .where(and(eq(modBillingInvoices.id, id), eq(modBillingInvoices.tenantId, ctx.tenantId)))
       .limit(1);
     if (!inv) notFound();
-    if (ctx.portalScope && (inv.partyId !== ctx.portalScope.partyId || inv.status === "DRAFT")) {
+    if (
+      ctx.portalScope &&
+      (inv.partyId !== ctx.portalScope.partyId || inv.status === "DRAFT" || inv.status === "CANCELLED")
+    ) {
       redirect("/portal");
     }
 
@@ -287,8 +290,8 @@ export default async function PrintDocumentPage({
     if (!lr) notFound();
     if (
       ctx.portalScope &&
-      lr.consignorId !== ctx.portalScope.partyId &&
-      lr.consigneeId !== ctx.portalScope.partyId
+      ((lr.consignorId !== ctx.portalScope.partyId && lr.consigneeId !== ctx.portalScope.partyId) ||
+        lr.status === "CANCELLED")
     ) {
       redirect("/portal");
     }
@@ -304,9 +307,10 @@ export default async function PrintDocumentPage({
       .where(and(eq(coreParties.id, lr.consigneeId), eq(coreParties.tenantId, ctx.tenantId)))
       .limit(1);
     const isCancelled = lr.status === "CANCELLED";
+    const appOrigin = env.APP_URL.replace(/\/+$/, "");
     const qrDataUrl =
       !isCancelled && lr.docSignatureId
-        ? await QRCode.toDataURL(`${env.APP_URL}/verify/${lr.docSignatureId}`, { width: 100, margin: 1 })
+        ? await QRCode.toDataURL(`${appOrigin}/verify/${lr.docSignatureId}`, { width: 100, margin: 1 })
         : null;
 
     const copies = ["CONSIGNOR COPY", "CONSIGNEE COPY", "DRIVER / OFFICE COPY"];

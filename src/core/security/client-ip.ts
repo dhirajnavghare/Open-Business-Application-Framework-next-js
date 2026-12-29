@@ -1,3 +1,4 @@
+import net from "node:net";
 import { getEnv } from "@/lib/env";
 
 /**
@@ -5,8 +6,8 @@ import { getEnv } from "@/lib/env";
  * When `TRUST_PROXY_HEADERS=false`, client-supplied forwarding headers are ignored
  * to prevent rate-limit bypass and audit-log IP spoofing.
  *
- * When enabled, prefers proxy-overwritten `x-real-ip`; if reading `x-forwarded-for`,
- * selects the trusted hop from the RIGHT (never the spoofable leftmost caller entry).
+ * When enabled, validates extracted IP literals with `net.isIP()`; prefers proxy-overwritten
+ * `x-real-ip` and falls back to selecting the trusted hop from the RIGHT of `x-forwarded-for`.
  */
 export function getTrustedClientIp(hdrs: Headers): string | null {
   const env = getEnv();
@@ -14,7 +15,7 @@ export function getTrustedClientIp(hdrs: Headers): string | null {
     return null;
   }
   const realIp = hdrs.get("x-real-ip")?.trim();
-  if (realIp) {
+  if (realIp && net.isIP(realIp) !== 0) {
     return realIp;
   }
   const xff = hdrs.get("x-forwarded-for");
@@ -22,7 +23,7 @@ export function getTrustedClientIp(hdrs: Headers): string | null {
   const parts = xff
     .split(",")
     .map((p) => p.trim())
-    .filter(Boolean);
+    .filter((p) => net.isIP(p) !== 0);
   if (parts.length === 0) return null;
   const hopCount = Math.max(1, env.TRUSTED_PROXY_COUNT);
   const idx = Math.max(0, parts.length - hopCount);

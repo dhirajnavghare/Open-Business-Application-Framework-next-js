@@ -1,13 +1,15 @@
-import { and, eq, gte, inArray, isNotNull, lte } from "drizzle-orm";
+import { and, asc, count, eq, gte, inArray, isNotNull, isNull, lt, lte, ne, or, sql } from "drizzle-orm";
 import { db } from "@/db";
 import {
   modBillingInvoices,
+  modBillingPayments,
   modInventoryBatches,
   modLogisticsLrs,
   modUnitsBookings,
+  tenantModules,
 } from "@/db/schema";
 import type { ModuleKey } from "@/core/config/modules";
-import { addMoney, compareMoney, subMoney } from "@/lib/decimal";
+import { addMoney, compareMoney, parseScaled, subMoney } from "@/lib/decimal";
 import { todayIsoIst } from "@/lib/date-utils";
 
 export type AgingBucketKey = "DUE_SOON" | "0_7" | "8_15" | "16_30" | "30_PLUS";
@@ -45,6 +47,7 @@ function istDayNumber(isoDate: string): number {
 
 /**
  * Pure deterministic aging-bucket calculator using IST calendar dates and exact BigInt math.
+ * Accepts optional `collected30dOverride` when payments are queried by `paymentDate`.
  */
 export function computeReceivablesPulse(
   invoices: Array<{
@@ -55,13 +58,14 @@ export function computeReceivablesPulse(
     dueDate: Date | string | null;
   }>,
   now = new Date(),
+  collected30dOverride?: string,
 ): Omit<WorkspacePulse, "alerts"> {
   const todayIso = todayIsoIst(now);
   const todayDay = istDayNumber(todayIso);
   const thirtyDaysAgoDay = todayDay - 30;
 
   let billed30d = "0.00";
-  let collected30d = "0.00";
+  let collected30d = collected30dOverride ?? "0.00";
   let outstandingTotal = "0.00";
   let overdueCount = 0;
 
@@ -76,16 +80,18 @@ export function computeReceivablesPulse(
   for (const inv of invoices) {
     if (inv.status === "DRAFT" || inv.status === "CANCELLED") continue;
     const issueDay = istDayNumber(todayIsoIst(new Date(inv.issueDate)));
-    if (issueDay >= thirtyDaysAgoDay) {
+    if (issueDay >= thirtyDaysAgoDay && issueDay <= todayDay) {
       billed30d = addMoney(billed30d, inv.grandTotal);
-      collected30d = addMoney(collected30d, inv.paidAmount);
+      if (collected30dOverride === undefined) {
+        collected30d = addMoney(collected30d, inv.paidAmount);
+      }
     }
 
     const bal = subMoney(inv.grandTotal, inv.paidAmount);
     if (compareMoney(bal, "0.00") <= 0) continue;
 
     outstandingTotal = addMoney(outstandingTotal, bal);
-    const dueIso = inv.dueDate ? todayIsoIst(new Date(inv.dueDate)) : todayIso;
+    const dueIso = todayIsoIst(new Date(inv.dueDate ?? inv.issueDate));
     const daysOverdue = todayDay - istDayNumber(dueIso);
 
     let key: AgingBucketKey = "DUE_SOON";
@@ -99,10 +105,14 @@ export function computeReceivablesPulse(
     bucketData[key].amount = addMoney(bucketData[key].amount, bal);
   }
 
-  const billedNum = Number(billed30d);
-  const collectedNum = Number(collected30d);
+  const billedPaise = parseScaled(billed30d, 2);
+  const collectedPaise = parseScaled(collected30d, 2);
   const collectionRatePct =
-    billedNum > 0 ? Math.min(100, Math.round((collectedNum / billedNum) * 100)) : 0;
+    billedPaise > 0n
+      ? Number(((collectedPaise * 100n + billedPaise / 2n) / billedPaise > 100n
+          ? 100n
+          : (collectedPaise * 100n + billedPaise / 2n) / billedPaise))
+      : 0;
 
   return {
     billed30d,
@@ -122,7 +132,7 @@ export function computeReceivablesPulse(
 
 /**
  * Loads deterministic, tenant-scoped workspace pulse and actionable alerts.
- * Every query is strictly bounded and gated by enabled modules.
+ * Uses SQL aggregates + exact BigInt aging across ALL open invoices (zero silent 500-row truncation).
  */
 export async function getWorkspacePulseData(
   tenantId: string,
@@ -134,7 +144,74 @@ export async function getWorkspacePulseData(
   const hasLogistics = enabledModules.includes("logistics_lr");
   const hasUnits = enabledModules.includes("booking_units");
 
-  const [invRows, expiringBatches, pendingLrs, heldBookings] = await Promise.all([
+  const now = new Date();
+  const todayIso = todayIsoIst(now);
+  const start30dUtc = new Date(
+    new Date(`${todayIso}T00:00:00+05:30`).getTime() - 30 * 86_400_000,
+  );
+  const endTodayUtc = new Date(
+    new Date(`${todayIso}T00:00:00+05:30`).getTime() + 86_400_000,
+  );
+
+  // Resolve tenant inventory expiryAlertDays (default 60)
+  let expiryAlertDays = 60;
+  if (hasInventory) {
+    const [invMod] = await db
+      .select({ configJson: tenantModules.configJson })
+      .from(tenantModules)
+      .where(and(eq(tenantModules.tenantId, tenantId), eq(tenantModules.moduleKey, "inventory")))
+      .limit(1);
+    const cfg = (invMod?.configJson ?? {}) as { expiryAlertDays?: unknown };
+    if (typeof cfg.expiryAlertDays === "number" && Number.isFinite(cfg.expiryAlertDays)) {
+      expiryAlertDays = Math.max(1, Math.min(365, Math.floor(cfg.expiryAlertDays)));
+    }
+  }
+  const expiryCutoffUtc = new Date(endTodayUtc.getTime() + expiryAlertDays * 86_400_000);
+
+  const [
+    billed30dRow,
+    collected30dRow,
+    draftCountRow,
+    openInvoices,
+    expiringCountRow,
+    pendingLrCountRow,
+    heldUnitsCountRow,
+  ] = await Promise.all([
+    hasBilling
+      ? db
+          .select({ total: sql<string>`COALESCE(SUM(${modBillingInvoices.grandTotal}), '0.00')` })
+          .from(modBillingInvoices)
+          .where(
+            and(
+              eq(modBillingInvoices.tenantId, tenantId),
+              ne(modBillingInvoices.status, "DRAFT"),
+              ne(modBillingInvoices.status, "CANCELLED"),
+              gte(modBillingInvoices.issueDate, start30dUtc),
+              lt(modBillingInvoices.issueDate, endTodayUtc),
+            ),
+          )
+          .then((r) => r[0])
+      : Promise.resolve({ total: "0.00" }),
+    hasBilling
+      ? db
+          .select({ total: sql<string>`COALESCE(SUM(${modBillingPayments.amount}), '0.00')` })
+          .from(modBillingPayments)
+          .where(
+            and(
+              eq(modBillingPayments.tenantId, tenantId),
+              gte(modBillingPayments.paymentDate, start30dUtc),
+              lt(modBillingPayments.paymentDate, endTodayUtc),
+            ),
+          )
+          .then((r) => r[0])
+      : Promise.resolve({ total: "0.00" }),
+    hasBilling
+      ? db
+          .select({ value: count() })
+          .from(modBillingInvoices)
+          .where(and(eq(modBillingInvoices.tenantId, tenantId), eq(modBillingInvoices.status, "DRAFT")))
+          .then((r) => r[0])
+      : Promise.resolve({ value: 0 }),
     hasBilling
       ? db
           .select({
@@ -145,87 +222,110 @@ export async function getWorkspacePulseData(
             dueDate: modBillingInvoices.dueDate,
           })
           .from(modBillingInvoices)
-          .where(eq(modBillingInvoices.tenantId, tenantId))
-          .limit(500)
+          .where(
+            and(
+              eq(modBillingInvoices.tenantId, tenantId),
+              inArray(modBillingInvoices.status, ["FINALIZED", "PARTIAL"]),
+            ),
+          )
+          .orderBy(asc(modBillingInvoices.dueDate), asc(modBillingInvoices.id))
       : Promise.resolve([]),
     hasInventory
       ? db
-          .select({ id: modInventoryBatches.id })
+          .select({ value: count() })
           .from(modInventoryBatches)
           .where(
             and(
               eq(modInventoryBatches.tenantId, tenantId),
               isNotNull(modInventoryBatches.expiryDate),
-              lte(modInventoryBatches.expiryDate, new Date(Date.now() + 30 * 86_400_000)),
-              gte(modInventoryBatches.qtyAvailable, "0.0001"),
+              lte(modInventoryBatches.expiryDate, expiryCutoffUtc),
+              sql`(${modInventoryBatches.qtyAvailable} - ${modInventoryBatches.qtyReserved}) >= 0.0001`,
             ),
           )
-          .limit(100)
-      : Promise.resolve([]),
+          .then((r) => r[0])
+      : Promise.resolve({ value: 0 }),
     hasLogistics
       ? db
-          .select({ id: modLogisticsLrs.id })
+          .select({ value: count() })
           .from(modLogisticsLrs)
           .where(
             and(
               eq(modLogisticsLrs.tenantId, tenantId),
-              inArray(modLogisticsLrs.status, ["BOOKED", "IN_TRANSIT"]),
+              inArray(modLogisticsLrs.status, ["BOOKED", "LOADED", "IN_TRANSIT", "DELIVERED"]),
             ),
           )
-          .limit(100)
-      : Promise.resolve([]),
+          .then((r) => r[0])
+      : Promise.resolve({ value: 0 }),
     hasUnits
       ? db
-          .select({ id: modUnitsBookings.id })
+          .select({ value: count() })
           .from(modUnitsBookings)
           .where(
             and(
               eq(modUnitsBookings.tenantId, tenantId),
               eq(modUnitsBookings.status, "HELD"),
+              or(isNull(modUnitsBookings.holdExpiresAt), gte(modUnitsBookings.holdExpiresAt, now)),
             ),
           )
-          .limit(100)
-      : Promise.resolve([]),
+          .then((r) => r[0])
+      : Promise.resolve({ value: 0 }),
   ]);
 
-  const receivables = computeReceivablesPulse(invRows);
-  const draftCount = invRows.filter((i) => i.status === "DRAFT").length;
+  const billed30d = String(billed30dRow?.total ?? "0.00");
+  const collected30d = String(collected30dRow?.total ?? "0.00");
+  const basePulse = computeReceivablesPulse(openInvoices, now, collected30d);
 
-  if (receivables.overdueCount > 0) {
+  const billedPaise = parseScaled(billed30d, 2);
+  const collectedPaise = parseScaled(collected30d, 2);
+  const collectionRatePct =
+    billedPaise > 0n
+      ? Number(
+          (collectedPaise * 100n + billedPaise / 2n) / billedPaise > 100n
+            ? 100n
+            : (collectedPaise * 100n + billedPaise / 2n) / billedPaise,
+        )
+      : 0;
+
+  const draftCount = Number(draftCountRow?.value ?? 0);
+  const expiringCount = Number(expiringCountRow?.value ?? 0);
+  const pendingLrCount = Number(pendingLrCountRow?.value ?? 0);
+  const heldUnitsCount = Number(heldUnitsCountRow?.value ?? 0);
+
+  if (basePulse.overdueCount > 0) {
     alerts.push({
       id: "overdue-bills",
       tone: "danger",
-      title: `${receivables.overdueCount} overdue bill${receivables.overdueCount === 1 ? "" : "s"} awaiting payment`,
+      title: `${basePulse.overdueCount} overdue bill${basePulse.overdueCount === 1 ? "" : "s"} awaiting payment`,
       detail: "Send polite reminders in English, Marathi, or Hindi with one-tap payment links.",
       href: enabledModules.includes("whatsapp_recovery") ? "/recovery" : "/billing",
       actionLabel: enabledModules.includes("whatsapp_recovery") ? "Open Recovery" : "Open Billing",
     });
   }
-  if (expiringBatches.length > 0) {
+  if (expiringCount > 0) {
     alerts.push({
       id: "expiring-stock",
       tone: "warning",
-      title: `${expiringBatches.length}${expiringBatches.length >= 100 ? "+" : ""} batch${expiringBatches.length === 1 ? "" : "es"} expiring within 30 days`,
+      title: `${expiringCount} batch${expiringCount === 1 ? "" : "es"} expiring within ${expiryAlertDays} days`,
       detail: "Oldest-expiry batches dispatch first (FEFO) when finalizing bills.",
       href: "/inventory",
       actionLabel: "Review Stock",
     });
   }
-  if (pendingLrs.length > 0) {
+  if (pendingLrCount > 0) {
     alerts.push({
       id: "pending-pods",
       tone: "info",
-      title: `${pendingLrs.length}${pendingLrs.length >= 100 ? "+" : ""} LR${pendingLrs.length === 1 ? "" : "s"} awaiting delivery proof`,
+      title: `${pendingLrCount} LR${pendingLrCount === 1 ? "" : "s"} awaiting delivery proof`,
       detail: "Confirm POD once received to unlock TBB freight invoice drafts.",
       href: "/logistics",
       actionLabel: "Open Dispatch",
     });
   }
-  if (heldBookings.length > 0) {
+  if (heldUnitsCount > 0) {
     alerts.push({
       id: "held-units",
       tone: "warning",
-      title: `${heldBookings.length}${heldBookings.length >= 100 ? "+" : ""} unit hold${heldBookings.length === 1 ? "" : "s"} waiting for confirmation`,
+      title: `${heldUnitsCount} active unit hold${heldUnitsCount === 1 ? "" : "s"} waiting for confirmation`,
       detail: "Confirm valid holds or release them so seats, rooms, or plots reopen.",
       href: "/units",
       actionLabel: "Open Map",
@@ -243,7 +343,10 @@ export async function getWorkspacePulseData(
   }
 
   return {
-    ...receivables,
+    ...basePulse,
+    billed30d,
+    collected30d,
+    collectionRatePct,
     alerts,
   };
 }

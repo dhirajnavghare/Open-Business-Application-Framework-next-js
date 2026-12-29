@@ -7,6 +7,7 @@ import { auth } from "@/lib/auth";
 import { getStorageAdapter } from "@/core/storage";
 import { verifyDownloadToken } from "@/core/security/upload-validation";
 import { hasRolePermission, resolveActiveTenantId } from "@/core/security/guard";
+import { getTrustedClientIp } from "@/core/security/client-ip";
 import { checkRateLimit } from "@/core/security/rate-limiter";
 import { appendAuditLog } from "@/core/audit/chain";
 import { logger } from "@/lib/logger";
@@ -80,7 +81,8 @@ export async function GET(
 
   const storage = getStorageAdapter();
   const data = await storage.get(att.storageKey);
-  const safeName = att.originalName.replace(/[^a-zA-Z0-9._-]/g, "_");
+  const rawSafeName = att.originalName.replace(/[^a-zA-Z0-9._-]/g, "_");
+  const safeName = !rawSafeName || /^\.+$/.test(rawSafeName) ? `attachment-${att.id.slice(0, 8)}` : rawSafeName;
 
   return new NextResponse(new Uint8Array(data), {
     status: 200,
@@ -144,24 +146,24 @@ export async function DELETE(
     return NextResponse.json({ error: "Too many delete requests. Please wait a minute." }, { status: 429 });
   }
 
-  const [att] = await db
-    .select()
-    .from(coreAttachments)
-    .where(and(eq(coreAttachments.id, id), eq(coreAttachments.tenantId, tenantId)))
-    .limit(1);
-  if (!att) {
-    return NextResponse.json({ error: "Attachment not found." }, { status: 404 });
-  }
+  const deleted = await db.transaction(async (tx) => {
+    const [locked] = await tx
+      .select()
+      .from(coreAttachments)
+      .where(and(eq(coreAttachments.id, id), eq(coreAttachments.tenantId, tenantId)))
+      .limit(1)
+      .for("update");
+    if (!locked) {
+      return { status: "not_found" as const };
+    }
+    const isUploader = locked.uploadedBy === session.user.id;
+    if (!hasRolePermission(role, "delete") && !isUploader) {
+      return { status: "forbidden" as const };
+    }
 
-  const isUploader = att.uploadedBy === session.user.id;
-  if (!hasRolePermission(role, "delete") && !isUploader) {
-    return NextResponse.json({ error: "You do not have permission to delete this file." }, { status: 403 });
-  }
-
-  await db.transaction(async (tx) => {
     await tx
       .delete(coreAttachments)
-      .where(and(eq(coreAttachments.id, att.id), eq(coreAttachments.tenantId, tenantId)));
+      .where(and(eq(coreAttachments.id, locked.id), eq(coreAttachments.tenantId, tenantId)));
     await appendAuditLog(
       {
         tenantId,
@@ -169,17 +171,27 @@ export async function DELETE(
         actorRole: role,
         action: "attachment.deleted",
         resourceType: "core_attachment",
-        resourceId: att.id,
-        payload: { originalName: att.originalName },
+        resourceId: locked.id,
+        ipAddress: getTrustedClientIp(request.headers),
+        userAgent: request.headers.get("user-agent") ?? null,
+        payload: { originalName: locked.originalName },
       },
       tx,
     );
+    return { status: "ok" as const, storageKey: locked.storageKey, attId: locked.id };
   });
 
+  if (deleted.status === "not_found") {
+    return NextResponse.json({ error: "Attachment not found." }, { status: 404 });
+  }
+  if (deleted.status === "forbidden") {
+    return NextResponse.json({ error: "You do not have permission to delete this file." }, { status: 403 });
+  }
+
   await getStorageAdapter()
-    .delete(att.storageKey)
+    .delete(deleted.storageKey)
     .catch((err) => {
-      logger.error({ err, tenantId, attachmentId: att.id, storageKey: att.storageKey }, "Failed to remove deleted attachment from storage");
+      logger.error({ err, tenantId, attachmentId: deleted.attId }, "Failed to remove deleted attachment from storage");
     });
   return NextResponse.json({ ok: true });
 }

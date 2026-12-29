@@ -12,6 +12,7 @@ import {
   signDownloadToken,
 } from "@/core/security/upload-validation";
 import { hasRolePermission, resolveActiveTenantId } from "@/core/security/guard";
+import { getTrustedClientIp } from "@/core/security/client-ip";
 import { checkRateLimit } from "@/core/security/rate-limiter";
 import { readBytesWithLimit } from "@/core/security/request-body";
 import { appendAuditLog } from "@/core/audit/chain";
@@ -20,8 +21,31 @@ import { logger } from "@/lib/logger";
 
 const MAX_MULTIPART_BYTES = 9 * 1024 * 1024; // 8 MB file + multipart framing overhead
 
+const ALLOWED_ENTITY_TYPES = [
+  "invoice",
+  "lr",
+  "party",
+  "item",
+  "batch",
+  "manifest",
+  "pod",
+  "booking",
+  "unit",
+  "gate_entry",
+  "rmc_chalan",
+  "ipd_admission",
+  "lab_referral",
+  "event_booking",
+  "solar_project",
+  "mill_run",
+  "gold_scheme",
+  "broker_trip",
+  "jar_account",
+  "tenant_profile",
+] as const;
+
 const entityQuerySchema = z.object({
-  entityType: z.string().regex(/^[a-z0-9_]{2,48}$/),
+  entityType: z.enum(ALLOWED_ENTITY_TYPES),
   entityId: z.string().min(1).max(64),
 });
 
@@ -221,6 +245,8 @@ export async function POST(request: NextRequest) {
           action: "attachment.uploaded",
           resourceType: "core_attachment",
           resourceId: id,
+          ipAddress: getTrustedClientIp(request.headers),
+          userAgent: request.headers.get("user-agent") ?? null,
           payload: {
             entityType: entityParsed.data.entityType,
             entityId: entityParsed.data.entityId,
@@ -235,7 +261,7 @@ export async function POST(request: NextRequest) {
   } catch (err) {
     if (stored) {
       await storage.delete(storageKey).catch((delErr) => {
-        logger.error({ err: delErr, tenantId: authRes.tenantId, storageKey }, "Failed to clean up aborted attachment upload");
+        logger.error({ err: delErr, tenantId: authRes.tenantId, attachmentId: id }, "Failed to clean up aborted attachment upload");
       });
     }
     if (quotaExceeded) {

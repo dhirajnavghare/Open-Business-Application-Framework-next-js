@@ -259,6 +259,7 @@ export function AccountSecurityClient({
                   <Input
                     id="totp-code"
                     inputMode="numeric"
+                    autoComplete="one-time-code"
                     maxLength={6}
                     required
                     placeholder="123456"

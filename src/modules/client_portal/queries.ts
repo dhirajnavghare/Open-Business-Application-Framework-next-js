@@ -48,6 +48,7 @@ export async function getPortalWorkspaceData(
     ne(modBillingInvoices.status, "DRAFT"),
   ];
   if (portalScope) {
+    invoiceConds.push(ne(modBillingInvoices.status, "CANCELLED"));
     invoiceConds.push(eq(modBillingInvoices.partyId, portalScope.partyId));
   }
 
@@ -114,8 +115,10 @@ export async function getPortalWorkspaceData(
           and(
             eq(modUnitsBookings.tenantId, tenantId),
             eq(modUnitsBookings.partyId, portalScope.partyId),
+            inArray(modUnitsBookings.status, ["HELD", "CONFIRMED"]),
           ),
-        );
+        )
+        .limit(100);
       const unitIds = Array.from(new Set(myBookings.map((b) => b.unitId)));
       if (unitIds.length > 0) {
         units = await db
@@ -155,6 +158,7 @@ export async function getPortalWorkspaceData(
 
   const lrConds = [eq(modLogisticsLrs.tenantId, tenantId)];
   if (portalScope) {
+    lrConds.push(ne(modLogisticsLrs.status, "CANCELLED"));
     lrConds.push(
       or(
         eq(modLogisticsLrs.consignorId, portalScope.partyId),

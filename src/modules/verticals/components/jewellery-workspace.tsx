@@ -42,10 +42,12 @@ export function JewelleryWorkspace({
   txns,
   schemes,
   defaultGoldPurityPct,
+  serverBalances,
 }: {
   txns: KarigarTxnRow[];
   schemes: GoldSchemeRow[];
   defaultGoldPurityPct: number;
+  serverBalances?: Array<{ karigarName: string; metal: string; netFineG: string }>;
 }) {
   const router = useRouter();
   const [tab, setTab] = useState<"karigar" | "schemes">("karigar");
@@ -75,8 +77,13 @@ export function JewelleryWorkspace({
     }
   }, [grossWeightG, purityPct]);
 
-  // Running fine balance per karigar & metal (case/whitespace normalized)
+  // Prefer SQL-aggregated balances across ALL tenant rows so limit(100) never corrupts Karigar fine weight totals
   const balances = useMemo(() => {
+    if (serverBalances) {
+      return serverBalances
+        .map((entry) => [`${entry.karigarName} (${entry.metal})`, Number(entry.netFineG)] as const)
+        .sort((a, b) => Math.abs(b[1]) - Math.abs(a[1]));
+    }
     const map = new Map<string, { label: string; bal: number }>();
     for (const t of txns) {
       const displayName = t.karigarName.trim();
@@ -88,7 +95,7 @@ export function JewelleryWorkspace({
     return Array.from(map.values())
       .map((entry) => [entry.label, entry.bal] as const)
       .sort((a, b) => Math.abs(b[1]) - Math.abs(a[1]));
-  }, [txns]);
+  }, [serverBalances, txns]);
 
   const totalSchemeCollected = schemes.reduce((sum, s) => addMoney(sum, s.totalCollected), "0.00");
   const q = search.trim().toLowerCase();
@@ -407,7 +414,7 @@ export function JewelleryWorkspace({
                               Record Month {s.paidMonths + 1}
                             </Button>
                           ) : (
-                            <span className="text-xs text-slate-400">Ready to Redeem</span>
+                            <span className="text-xs text-slate-600">Ready to Redeem</span>
                           )}
                         </TableCell>
                       </TableRow>

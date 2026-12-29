@@ -9,7 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Badge, Card, CardContent, CardDescription, CardHeader, CardTitle, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/card";
 import { Label, Select } from "@/components/ui/fields";
 import { EmptyState, SearchInput } from "@/components/ui/ux";
-import { formatINR } from "@/lib/decimal";
+import { addMoney, compareMoney, formatINR } from "@/lib/decimal";
 import { formatDateTime } from "@/lib/utils";
 
 type RecoveryProps = {
@@ -63,11 +63,11 @@ export function RecoveryWorkspace({ defaultLanguage, overdue, outbox }: Recovery
   const [busy, setBusy] = useState(false);
 
   const buckets = {
-    DUE_SOON: overdue.filter((x) => x.agingBucket === "DUE_SOON").reduce((a, b) => a + Number(b.amountDue), 0),
-    "0_7": overdue.filter((x) => x.agingBucket === "0_7").reduce((a, b) => a + Number(b.amountDue), 0),
-    "8_15": overdue.filter((x) => x.agingBucket === "8_15").reduce((a, b) => a + Number(b.amountDue), 0),
-    "16_30": overdue.filter((x) => x.agingBucket === "16_30").reduce((a, b) => a + Number(b.amountDue), 0),
-    "30_PLUS": overdue.filter((x) => x.agingBucket === "30_PLUS").reduce((a, b) => a + Number(b.amountDue), 0),
+    DUE_SOON: overdue.filter((x) => x.agingBucket === "DUE_SOON").reduce((a, b) => addMoney(a, b.amountDue), "0.00"),
+    "0_7": overdue.filter((x) => x.agingBucket === "0_7").reduce((a, b) => addMoney(a, b.amountDue), "0.00"),
+    "8_15": overdue.filter((x) => x.agingBucket === "8_15").reduce((a, b) => addMoney(a, b.amountDue), "0.00"),
+    "16_30": overdue.filter((x) => x.agingBucket === "16_30").reduce((a, b) => addMoney(a, b.amountDue), "0.00"),
+    "30_PLUS": overdue.filter((x) => x.agingBucket === "30_PLUS").reduce((a, b) => addMoney(a, b.amountDue), "0.00"),
   };
 
   const filteredOverdue = useMemo(() => {
@@ -150,7 +150,7 @@ export function RecoveryWorkspace({ defaultLanguage, overdue, outbox }: Recovery
               className={`rounded-xl border p-4 text-left transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--obaf-primary)] ${
                 active
                   ? "border-[var(--obaf-primary)] bg-teal-50 ring-1 ring-[var(--obaf-primary)]"
-                  : key === "30_PLUS" && buckets[key] > 0
+                  : key === "30_PLUS" && compareMoney(buckets[key], "0.00") > 0
                     ? "border-red-300 bg-red-50/50 hover:border-red-400"
                     : "border-slate-200 bg-white hover:border-slate-300"
               }`}
@@ -244,6 +244,7 @@ export function RecoveryWorkspace({ defaultLanguage, overdue, outbox }: Recovery
                       <TableCell className="max-w-sm">
                         <button
                           type="button"
+                          aria-expanded={expanded}
                           onClick={() => setExpandedId(expanded ? null : o.id)}
                           className="text-left text-xs leading-relaxed text-slate-700 hover:text-slate-950 cursor-pointer"
                         >
